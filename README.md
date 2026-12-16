@@ -18,6 +18,12 @@ che non rispondono tutti insieme), e il bridge le offre all'agente come strument
 | [`echo-bridge.env`](echo-bridge.env) | configurazione di esempio (finisce in `/etc/echo-bridge/`) |
 | [`selftest.py`](selftest.py) | autotest di STT, TTS e agente, senza Echo |
 | [`tests/`](tests) | test end-to-end contro il simulatore di hassmic; li esegue la [CI](.github/workflows/ci.yml) |
+| [`docs/echo-show-8-crown-sblocco.md`](docs/echo-show-8-crown-sblocco.md) | sbloccare un Echo Show 8 1ª gen (crown) con firmware 2026, metodo hardware TP30 |
+
+> La parte B di questa guida (sblocco) è scritta per l'Echo Dot 3 del 2018 (`donut`). Per un **Echo Show 8 1ª gen**
+> (C7H6N3, `crown`) con firmware recente del 2026, dove lo sblocco via cavo è ormai chiuso, vedi
+> [docs/echo-show-8-crown-sblocco.md](docs/echo-show-8-crown-sblocco.md) (metodo hardware TP30). La parte del bridge
+> non cambia: lo Show si collega come gli altri Echo.
 
 ## Come funziona
 
