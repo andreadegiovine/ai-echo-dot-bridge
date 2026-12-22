@@ -126,7 +126,7 @@ attivi vengono riavviati da soli.
 ```bash
 bash install.sh
 # Opzioni: WHISPER_MODEL=medium-int8 bash install.sh   (Whisper al posto di Parakeet: più lento)
-#          VOICE=kokoro-sara bash install.sh               (voce più naturale, vedi sotto)
+#          VOICE=serena bash install.sh                    (voce più naturale, vedi sotto)
 ```
 
 Lo script:
@@ -155,12 +155,15 @@ Lo script:
 | `VOICE` | Motore | Sintesi per frase, 4 core | Modello su disco |
 |---|---|---|---|
 | `it_IT-paola-medium` (predefinita) | Piper | circa 0,2 s | 79 MB |
+| `serena` (consigliata) | Piper | 0,1–0,9 s | 109 MB |
 | `dii` | Piper | circa 0,2 s | 79 MB |
 | `kokoro-sara` | Kokoro | 1–3 s | 384 MB |
 | `supertonic-f1` … `supertonic-f5` | Supertonic 3 | 1–2 s | 139 MB |
 
-Sono femminili e italiane. La voce originale di Alexa non è disponibile fuori dal cloud di Amazon. Le ultime tre righe usano
+Sono femminili e italiane. La voce originale di Alexa non è disponibile fuori dal cloud di Amazon. Tutte tranne Paola usano
 [`echobridge/tts_server.py`](echobridge/tts_server.py), che prima della sintesi scrive in parole numeri, ore e simboli.
+`serena` è di Marco Baccarani ([Hugging Face](https://huggingface.co/committa/it_IT-serena-high), CC BY 4.0), addestrata su
+audio sintetico di Qwen3-TTS.
 
 ### A4. Collega l'agente
 
@@ -483,7 +486,8 @@ Il tool fa il suo lavoro in background, risponde subito all'agente ("ok, ti avvi
 
 Il tool continua a fare quello che fa oggi: cerca su YouTube con la sua libreria e ricava l'audio. Cambia solo
 l'ultimo passaggio: invece di suonarlo su un altro dispositivo, passa al bridge l'URL dell'audio con
-[`/api/music`](REQUESTS.md#musica). L'esempio completo con yt-dlp è in REQUESTS.md.
+[`/api/music`](REQUESTS.md#musica). L'esempio completo con yt-dlp, la coda ("avanti", "indietro") e le righe per il
+system prompt è in REQUESTS.md.
 
 Perché passare dal bridge e non dare l'URL all'Echo direttamente:
 

@@ -2,7 +2,7 @@
 # Installa echo-bridge + faster-whisper + Piper in un container Debian 13. Da eseguire come root nel container,
 # dalla cartella del repository https://github.com/andreadegiovine/ai-echo-dot-bridge:  bash install.sh
 # Variabili opzionali: WHISPER_MODEL (es. medium-int8: usa Whisper al posto di Parakeet), THREADS (default nproc),
-# VOICE: kokoro-sara, supertonic-f1 … supertonic-f5, dii, oppure una voce Piper (default it_IT-paola-medium); VOICE_SPEED (es. 1.1).
+# VOICE: serena, kokoro-sara, supertonic-f1 … supertonic-f5, dii, oppure una voce Piper (default it_IT-paola-medium); VOICE_SPEED (es. 1.1).
 # VOICE e VOICE_SPEED restano salvate in echo-bridge.env (TTS_VOICE, TTS_SPEED) per gli aggiornamenti.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -17,7 +17,7 @@ ENV_FILE=/etc/echo-bridge/echo-bridge.env
 saved() { [ ! -f $ENV_FILE ] || sed -n "s/^$1=//p" $ENV_FILE | tail -1 | tr -d "\"' \r"; }
 VOICE=${VOICE:-$(saved TTS_VOICE)}; VOICE=${VOICE:-it_IT-paola-medium}
 VOICE_SPEED=${VOICE_SPEED:-$(saved TTS_SPEED)}; VOICE_SPEED=${VOICE_SPEED:-1.0}
-[[ $VOICE =~ ^(kokoro-sara|supertonic-f[1-5]|dii|[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z_]+)$ ]] || { echo "VOICE=$VOICE non esiste"; exit 1; }
+[[ $VOICE =~ ^(serena|kokoro-sara|supertonic-f[1-5]|dii|[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z_]+)$ ]] || { echo "VOICE=$VOICE non esiste"; exit 1; }
 [[ $VOICE_SPEED =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ ! $VOICE_SPEED =~ ^0+(\.0+)?$ ]] || { echo "VOICE_SPEED: serve un numero maggiore di 0, es. 1.1"; exit 1; }
 THREADS=${THREADS:-$(nproc)}
 APP=/opt/echo-bridge
@@ -46,7 +46,7 @@ for kv in "TTS_VOICE=$VOICE" "TTS_SPEED=$VOICE_SPEED"; do
   if grep -q "^${kv%%=*}=" $ENV_FILE; then sed -i "s|^${kv%%=*}=.*|$kv|" $ENV_FILE; else echo "$kv" >> $ENV_FILE; fi
 done
 case $VOICE in
-  kokoro-sara|supertonic-f[1-5]|dii)
+  serena|kokoro-sara|supertonic-f[1-5]|dii)
     TTS_CMD="echobridge.tts_server --voice $VOICE --speed $VOICE_SPEED --threads $THREADS --data-dir /var/lib/echo-bridge/voci" ;;
   *)
     TTS_CMD="wyoming_piper --voice $VOICE --length-scale $(awk "BEGIN{print 1/$VOICE_SPEED}") --data-dir /var/lib/echo-bridge/piper" ;;
@@ -71,7 +71,7 @@ EOF
 
 cat > /etc/systemd/system/wyoming-piper.service <<EOF
 [Unit]
-Description=Wyoming TTS (Piper o sherpa-onnx)
+Description=Wyoming TTS (Piper, Kokoro o Supertonic)
 After=network-online.target
 Wants=network-online.target
 

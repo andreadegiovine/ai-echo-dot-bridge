@@ -1,9 +1,10 @@
-"""Voci italiane più naturali di Piper, con sherpa-onnx, dietro lo stesso protocollo Wyoming:
+"""Voci italiane alternative (Piper "serena", oppure sherpa-onnx) dietro lo stesso protocollo Wyoming:
     python -m echobridge.tts_server --voice kokoro-sara --uri tcp://127.0.0.1:10200 --data-dir <cartella>
-Il modello viene scaricato da GitHub al primo avvio. La voce chiesta dal client è ignorata: vale --voice."""
+Il modello viene scaricato al primo avvio (serena da Hugging Face, le altre da GitHub). La voce chiesta dal client è ignorata: vale --voice."""
 import argparse
 import asyncio
 import functools
+import hashlib
 import logging
 import os
 import re
@@ -15,6 +16,7 @@ import urllib.request
 import numpy as np
 import sherpa_onnx as so
 from num2words import num2words
+from piper_tts import PiperVoice, SynthesisConfig
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.error import Error
 from wyoming.event import Event
@@ -25,8 +27,13 @@ from wyoming.tts import Synthesize
 log = logging.getLogger("tts")
 URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{}.tar.bz2"
 KOKORO, SUPERTONIC, DII = "kokoro-multi-lang-v1_0", "sherpa-onnx-supertonic-3-tts-int8-2026-05-11", "vits-piper-it_IT-dii-high"
+# Serena: voce Piper di Marco Baccarani, CC BY 4.0. Versione fissata, con controllo sha256.
+SERENA = "it_IT-serena-high"
+SERENA_URL = "https://huggingface.co/committa/it_IT-serena-high/resolve/d1884110c2ac2ffaf87aa7637405fce1d08497a3/"
+SERENA_SHA = {"it_IT-serena-high.onnx": "7462fbdf03727fb4c0c161286ad538fe6436b7e4b1c3059ef52930032475955f",
+              "it_IT-serena-high.onnx.json": "60597bac737a20766591fe24d1315df9a3811dc3509e69bc394cdee19eccbae7"}
 # nome: (modello, voce nel modello, velocità di base)
-VOICES = {"kokoro-sara": (KOKORO, 35, 1.0), "dii": (DII, 0, 1.0),
+VOICES = {"serena": (SERENA, 0, 1.0), "kokoro-sara": (KOKORO, 35, 1.0), "dii": (DII, 0, 1.0),
           **{f"supertonic-f{i + 1}": (SUPERTONIC, i, 1.15) for i in range(5)}}
 
 MONTHS = "gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre"
@@ -72,11 +79,21 @@ def ensure(model: str, data_dir: str) -> str:
     path = os.path.join(data_dir, model)
     if not os.path.isdir(path):
         os.makedirs(data_dir, exist_ok=True)
-        log.info("scarico %s", URL.format(model))
+        log.info("scarico %s", model)
         tmp = tempfile.mkdtemp(prefix=".parziale-", dir=data_dir)      # spostato solo se completo
         try:
-            with urllib.request.urlopen(URL.format(model)) as r, tarfile.open(fileobj=r, mode="r|bz2") as tar:
-                tar.extractall(tmp, filter="data")
+            if model == SERENA:
+                os.mkdir(os.path.join(tmp, model))
+                for name, sha in SERENA_SHA.items():
+                    file = os.path.join(tmp, model, name)
+                    with urllib.request.urlopen(SERENA_URL + name) as r, open(file, "wb") as f:
+                        shutil.copyfileobj(r, f)
+                    with open(file, "rb") as f:
+                        if hashlib.file_digest(f, "sha256").hexdigest() != sha:
+                            raise RuntimeError(f"{name}: scaricato male (sha256 diverso)")
+            else:
+                with urllib.request.urlopen(URL.format(model)) as r, tarfile.open(fileobj=r, mode="r|bz2") as tar:
+                    tar.extractall(tmp, filter="data")
             os.rename(os.path.join(tmp, model), path)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -86,6 +103,8 @@ def ensure(model: str, data_dir: str) -> str:
 def load(voice: str, data_dir: str, threads: int):
     model, sid, speed = VOICES[voice]
     d = ensure(model, data_dir)
+    if model == SERENA:
+        return PiperVoice.load(d + SERENA + ".onnx"), sid, speed
     if model == KOKORO:
         kw = {"kokoro": so.OfflineTtsKokoroModelConfig(model=d + "model.onnx", voices=d + "voices.bin", tokens=d + "tokens.txt",
                                                        data_dir=d + "espeak-ng-data", lang="it")}
@@ -107,6 +126,9 @@ class Synth:
         self.lock = asyncio.Lock()                               # una frase alla volta: usa già tutti i core
 
     def _say(self, text):
+        if isinstance(self.tts, PiperVoice):                     # noise dell'autore: gli altri valori mangiano i fonemi
+            chunks = list(self.tts.synthesize(spoken(text), SynthesisConfig(length_scale=1 / self.speed, noise_scale=0.6, noise_w_scale=0.4)))
+            return b"".join(ch.audio_int16_bytes for ch in chunks), self.tts.config.sample_rate
         g = so.GenerationConfig()
         g.sid, g.speed, g.num_steps = self.sid, self.speed, 8
         if VOICES[self.voice][0] == SUPERTONIC:
@@ -126,10 +148,10 @@ class Handler(AsyncEventHandler):
 
     async def handle_event(self, ev: Event) -> bool:
         if Describe.is_type(ev.type):
-            by = Attribution(name="k2-fsa", url="https://github.com/k2-fsa/sherpa-onnx")
+            by = Attribution(name="echo-bridge", url="https://github.com/andreadegiovine/ai-echo-dot-bridge")
             v = TtsVoice(name=self.synth.voice, attribution=by, installed=True, description=self.synth.voice, version=None, languages=["it"])
             await self.write_event(Info(tts=[TtsProgram(name="echo-bridge-tts", attribution=by, installed=True,
-                                                        description="Voci sherpa-onnx", version=None, voices=[v])]).event())
+                                                        description="Voci italiane", version=None, voices=[v])]).event())
         elif Synthesize.is_type(ev.type):
             text = Synthesize.from_event(ev).text
             try:
