@@ -474,8 +474,30 @@ async def phase_f():
         check(await wait_for(lambda: "musica non riproducibile" in blog(), 15) and api("/api/music")["state"] == "idle",
               "sorgente che non si apre: errore")
 
+        check(api("/api/music")["reason"] == "error", "idle con il motivo: error")
+        api("/api/music", {"url": "http://127.0.0.1:18320/song.webm", "title": "Canzone"}); await asyncio.sleep(4)
+        s.wake(); await asyncio.sleep(0.5); s.procs["echo"].send_signal(signal.SIGHUP)                        # "Alexa, stop"
+        check(await wait_for(lambda: api("/api/music").get("paused_by") == "echo", 8), "\"Alexa, stop\": paused_by echo")
         s.stop("bridge"); open(s.bridge_log, "w").close(); s.start_bridge(**br)
         check(await wait_for(lambda: "lettore Sendspin collegato" in blog(), 25), "riavvio del bridge: abbinamento salvato, nessun nuovo abbinamento")
+        await asyncio.sleep(2); st = api("/api/music"); m0 = msize()
+        check(st["state"] == "paused" and st["title"] == "Canzone" and st["position"] >= 2 and "musica \"" not in blog(),
+              f"dopo il riavvio resta in pausa, non riparte e non risulta finita: {st}")
+        api("/api/music", {"action": "resume"})
+        check(await wait_for(lambda: msize() > m0 + 96000, 15) and api("/api/music")["state"] == "playing", "e si può riprendere")
+        for p in subprocess.run(["pgrep", "-P", str(s.procs["bridge"].pid), "ffmpeg"], capture_output=True, text=True).stdout.split():
+            os.kill(int(p), signal.SIGTERM)                                       # come systemd quando ferma il servizio
+        check(await wait_for(lambda: api("/api/music").get("paused_by") == "restart", 5) and "non riproducibile" not in blog(),
+              "ffmpeg fermato dal sistema: in pausa, nessun errore")
+        api("/api/music", {"action": "stop"})
+        s.stop("bridge"); open(s.bridge_log, "w").close(); s.start_bridge(**br); await wait_for(lambda: "Sendspin collegato" in blog(), 25)
+        st = api("/api/music"); check(st["state"] == "idle" and st["reason"] is None, f"fermata dal tool: dopo il riavvio niente: {st}")
+
+        s.stop("fakes"); s.start_fakes(FAKE_HEARD="Alexa, stop."); await asyncio.sleep(1)      # l'Echo non riconosce "stop" da solo
+        api("/api/music", {"url": "http://127.0.0.1:18320/song.webm", "title": "Canzone"}); await asyncio.sleep(3)
+        n = read(s.fakes_log).count("llm: messages"); s.wake()
+        check(await wait_for(lambda: api("/api/music")["state"] == "paused", 20), "\"stop\" capito solo dalla trascrizione: musica in pausa")
+        await asyncio.sleep(2); check(read(s.fakes_log).count("llm: messages") == n, "e l'agente non riceve \"stop\"")
     finally:
         s.close(); httpd.shutdown()
         if FAILED:
@@ -608,6 +630,44 @@ async def phase_g():
         shutil.rmtree(s.dir, ignore_errors=True); shutil.rmtree(www, ignore_errors=True)
 
 
+async def phase_h():
+    print("== H. \"Alexa, stop\" ferma l'agente: generazione e tool in corso")
+    import json as js
+    s = Setup(16980, 18204, False)
+    hooks = []
+    async def hook(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        n = next((int(l.split(b":")[1]) for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")), 0)
+        hooks.append(js.loads(await reader.readexactly(n)))
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"); await writer.drain(); writer.close()
+    hook_srv = await asyncio.start_server(hook, "127.0.0.1", 18312)
+    blog, flog = (lambda: read(s.bridge_log)), (lambda: read(s.fakes_log))
+    asked, cut = (lambda: flog().count("llm: messages")), (lambda: flog().count("llm: interrotta"))
+    cancelled = lambda: [h for h in hooks if h.get("event") == "cancelled"]
+    try:
+        s.start_fakes(slow=25); s.start_echo(); await asyncio.sleep(1.5)
+        s.start_bridge(FOLLOWUP="0", SENDSPIN="0", KEEPALIVE_S="3", LLM_CHAT_HEADER="X-Conversation-Id",
+                       EVENT_WEBHOOK="http://127.0.0.1:18312/hook")
+        check(await wait_for(lambda: "collegato a" in blog()), "collegato")
+        s.wake(); check(await wait_for(lambda: asked() == 1, 20), "l'agente lavora")
+        await asyncio.sleep(1); s.wake(); await asyncio.sleep(0.5); s.procs["echo"].send_signal(signal.SIGHUP)
+        check(await wait_for(lambda: cut() == 1, 4), "\"Alexa, stop\" mentre pensa: connessione all'agente chiusa")
+        check(await wait_for(lambda: "llm: DELETE /v1/stream?conv_id=" in flog(), 3), "e DELETE /v1/stream con X-Conversation-Id")
+        check(await wait_for(lambda: len(cancelled()) == 1, 3) and "che tempo fa" in cancelled()[0]["text"], f"webhook: {cancelled()}")
+        await asyncio.sleep(3); check(asked() == 1, "\"stop\" non diventa una nuova richiesta")
+
+        s.wake(); check(await wait_for(lambda: blog().count("tengo viva la richiesta") == 1, 25), "agente lento: l'Echo è già in risposta")
+        await asyncio.sleep(1.5); s.procs["echo"].send_signal(signal.SIGHUP)              # solo "stop", senza una nuova richiesta
+        check(await wait_for(lambda: cut() == 2, 6), "\"stop\" mentre l'Echo riproduce la risposta: agente fermato")
+        check("risposta tagliata sull'Echo" in blog(), "riconosciuto dall'audio chiuso")
+        await asyncio.sleep(1); s.wake(); check(await wait_for(lambda: asked() == 3, 20), "e la richiesta dopo funziona")
+    finally:
+        s.close(); hook_srv.close()
+        if FAILED:
+            print("--- bridge.log ---\n" + blog()[-3500:]); print("--- fakes ---\n" + flog()[-1500:]); print("--- echo ---\n" + read(s.echo_log)[-3500:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
 async def main():
     if os.environ.get("ONLY"):
         await globals()["phase_" + os.environ["ONLY"]]()
@@ -622,6 +682,7 @@ async def main():
     await phase_e()
     await phase_f()
     await phase_g()
+    await phase_h()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 

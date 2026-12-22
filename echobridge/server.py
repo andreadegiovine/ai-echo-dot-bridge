@@ -317,6 +317,8 @@ def build(hub: Hub):
                     body = await request.json()
                     if not isinstance(body, dict):
                         raise ValueError("serve un oggetto JSON")
+                if path == "/api/music" and (body.get("url") or body.get("action") in ("play", "resume")):
+                    log.info("API: musica %s chiesta da %s", body.get("action") or "play", request.client.host if request.client else "?")
                 out = await op(hub, body) if is_async else op(hub, body)
             except (ValueError, KeyError, RuntimeError, TypeError) as ex:
                 msg = f"campo mancante: {ex}" if isinstance(ex, KeyError) else str(ex)

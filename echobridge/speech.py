@@ -1,5 +1,6 @@
 """Servizi vocali e agente: STT (Wyoming), TTS (Wyoming), agente OpenAI-compatibile, fine frase, sussurro."""
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -204,8 +205,23 @@ async def synthesize(text: str):
                 raise RuntimeError(f"TTS: {Error.from_event(ev).text}")
 
 
+_bg = set()
+
+
+async def _stop_stream(headers):
+    """Con X-Conversation-Id llama-server continua a generare anche a connessione chiusa: lo ferma solo questo DELETE."""
+    url = c.LLM_URL.rsplit("/chat/completions", 1)[0] + "/stream"
+    try:
+        async with httpx.AsyncClient(timeout=5) as http:
+            await http.delete(url, params={"conv_id": headers[c.LLM_CHAT_HEADER]},
+                              headers={k: v for k, v in headers.items() if k == "Authorization"})
+    except httpx.HTTPError as e:
+        log.warning("stop non arrivato a llama.cpp: %s", e or type(e).__name__)
+
+
 async def ask_agent(messages, user=None, device=None):
-    """Testo dell'agente, a pezzi man mano che arriva (streaming SSE) o tutto insieme."""
+    """Testo dell'agente, a pezzi man mano che arriva (streaming SSE) o tutto insieme. Chiuso prima della fine (stop),
+    chiude la connessione: è così che llama.cpp ferma la generazione e il tool in corso."""
     headers = {"Content-Type": "application/json"}
     if c.LLM_API_KEY:
         headers["Authorization"] = f"Bearer {c.LLM_API_KEY}"
@@ -214,6 +230,19 @@ async def ask_agent(messages, user=None, device=None):
     body = {"model": c.LLM_MODEL, "messages": messages, "stream": c.LLM_STREAM, **c.LLM_EXTRA}
     if user:
         body["user"] = user                                      # quale Echo ha chiesto (campo standard OpenAI)
+    try:
+        async with contextlib.aclosing(_ask(headers, body)) as pieces:
+            async for piece in pieces:
+                yield piece
+    except (asyncio.CancelledError, GeneratorExit):
+        if c.LLM_CHAT_HEADER.lower() == "x-conversation-id" and c.LLM_CHAT_HEADER in headers:
+            t = asyncio.get_running_loop().create_task(_stop_stream(headers))
+            _bg.add(t)
+            t.add_done_callback(_bg.discard)
+        raise
+
+
+async def _ask(headers, body):
     async with httpx.AsyncClient(timeout=httpx.Timeout(c.LLM_TIMEOUT, connect=10)) as http:
         if not c.LLM_STREAM:
             r = await http.post(c.LLM_URL, headers=headers, json=body)
@@ -239,17 +268,18 @@ async def ask_agent(messages, user=None, device=None):
 async def sentences(pieces):
     """Raggruppa lo stream dell'agente in frasi, così Piper parte prima che l'agente abbia finito."""
     buf, in_think = "", False
-    async for piece in pieces:
-        buf += piece
-        if "<think>" in buf:
-            in_think = True
-        if in_think:
-            if "</think>" not in buf:
-                continue
-            buf, in_think = buf.split("</think>", 1)[1], False
-        while (m := SENTENCE_END.match(buf)) and len(m.group(0)) >= 12:
-            buf = buf[m.end():]
-            if s := clean_for_speech(m.group(1) or m.group(3)):
-                yield s
+    async with contextlib.aclosing(pieces):
+        async for piece in pieces:
+            buf += piece
+            if "<think>" in buf:
+                in_think = True
+            if in_think:
+                if "</think>" not in buf:
+                    continue
+                buf, in_think = buf.split("</think>", 1)[1], False
+            while (m := SENTENCE_END.match(buf)) and len(m.group(0)) >= 12:
+                buf = buf[m.end():]
+                if s := clean_for_speech(m.group(1) or m.group(3)):
+                    yield s
     if not in_think and (s := clean_for_speech(buf)):
         yield s

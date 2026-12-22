@@ -275,6 +275,9 @@ riprende.
 
 - `state`: `playing`, `paused` o `idle`. Nel ripiego dal media player anche `interrupted`, cioè in pausa per voce o
   annuncio, e riprende da sola.
+- `paused_by`, quando è in pausa: `echo` ("Alexa, stop" o tasto), `tool`, oppure `restart` (il bridge si è riavviato).
+- `reason`, quando è `idle`: `finished`, `error`, `stopped`, oppure `null` se non ha suonato nulla da quando il bridge
+  è partito.
 - `backend`: `sendspin` o `url`.
 - `sleep`: `null`, oppure `{"stops_at", "seconds_left", "fade_seconds"}`.
 
@@ -352,209 +355,6 @@ lo permette: due strumenti simili lo confondono.
 
 **Note sull'interazione**
 
-- La chiamata ritorna quando l'Echo ha finito di parlare, al massimo dopo `ANNOUNCE_TIMEOUT` (120 s): usa un timeout
-  più lungo.
-- La musica si abbassa sotto l'annuncio (Sendspin) oppure va in pausa e poi riprende (media player).
-- "Non disturbare" scarta gli annunci, come su Alexa. Per qualcosa da dire più tardi usa un
-  [promemoria](#promemoria), che aspetta la fine di "non disturbare"; per qualcosa che può aspettare, una
-  [notifica](#notifiche).
-- Un tool che lavora a lungo risponde subito all'agente ("ok, ti avviso io") e chiama l'annuncio alla fine,
-  in background:
-
-```python
-_lavori = set()                                          # tiene vivi i task in background
-
-@mcp.tool()                                              # il tuo server MCP
-async def scarica_backup(echo: str = "") -> str:
-    async def lavoro():
-        ...                                              # il lavoro vero e proprio
-        await bridge("/api/announce", {"text": "Il backup è finito.", "echo": echo}, timeout=150)
-    t = asyncio.create_task(lavoro()); _lavori.add(t); t.add_done_callback(_lavori.discard)
-    return "Backup avviato: ti avviso sull'Echo quando ha finito."
-```
-
----
-
-## Timer
-
-**Descrizione.** Conto alla rovescia sull'Echo, come i timer di Alexa: l'anello mostra il tempo che resta e alla fine
-l'Echo suona finché non dici "Alexa, stop" o premi il tasto. Se un tuo tool gestisce dei timer, conviene registrarli
-anche qui con la stessa durata, così si sente la suoneria nativa.
-
-**Endpoint.** `POST /api/timers` (`GET /api/timers` = elenco)
-
-| `action` | Altri campi | Effetto |
-|---|---|---|
-| `start` (default) | `seconds` (obbligatorio), `name` | avvia un timer |
-| `cancel` | `name` (nome o id) oppure `all: true` | annulla |
-| `pause` / `resume` | `name` | mette in pausa / riprende |
-| `add` | `name`, `seconds` (negativo per togliere) | più o meno tempo |
-| `list` | | elenco |
-
-**Risposta.** `{"echo": "…", "timers": [{"id", "name", "total_seconds", "seconds_left", "active"}]}`: i timer
-avviati, cambiati o annullati, o l'elenco.
-
-```python
-await bridge("/api/timers", {"action": "start", "seconds": 600, "name": "pasta"})
-```
-
-**Note.** Senza `name`, `cancel`, `pause` e `resume` agiscono sull'unico timer in corso. Con `"echo": "all"` il
-timer parte su ogni Echo.
-
----
-
-## Sveglie
-
-**Descrizione.** Sveglie a un orario, anche ricorrenti. Suonano con la suoneria dei timer, finché non dici "Alexa,
-stop" o premi il tasto. Suonano anche con "non disturbare" attivo, come su Alexa.
-
-**Endpoint.** `POST /api/alarms` (`GET /api/alarms` = elenco)
-
-| `action` | Altri campi | Effetto |
-|---|---|---|
-| `set` (default) | `time` (obbligatorio, `"07:00"`), `days`, `date`, `name` | imposta una sveglia |
-| `cancel` | `name` (nome, orario `"07:00"` o id) oppure `all: true` | cancella |
-| `list` | | elenco |
-
-- `days`: per ripeterla. `"feriali"`, `"weekend"`, `"tutti"`, oppure giorni (`"lun,mer,ven"` o
-  `["lun", "mer"]`; vanno bene anche i nomi inglesi e i numeri, 0 = lunedì).
-- `date`: `"AAAA-MM-GG"` per un giorno preciso.
-- Senza `days` né `date`: la prossima volta che è quell'ora, cioè oggi o domani.
-- `name`: di default "Sveglia".
-
-**Risposta.** `{"echo": "…", "alarms": [{"id", "name", "time", "days", "date", "next"}]}`. `next` è la prossima
-volta che suona (`"2026-11-26 07:00"`).
-
-```python
-await bridge("/api/alarms", {"time": "07:00", "days": "feriali", "name": "Lavoro"})
-```
-
-**Note.** Una sveglia senza ripetizione viene tolta dopo aver suonato. Un orario non valido o una data già passata
-danno errore 400.
-
----
-
-## Promemoria
-
-**Descrizione.** All'ora stabilita l'Echo dice "Promemoria: <testo>". Possono ripetersi.
-
-**Endpoint.** `POST /api/reminders` (`GET /api/reminders` = elenco)
-
-| `action` | Altri campi | Effetto |
-|---|---|---|
-| `set` (default) | `text` (obbligatorio) e uno tra `time`, `at`, `in_minutes`; poi `days`, `date`, `listen` | imposta |
-| `cancel` | `id`, oppure `text` (una parola del testo), oppure `all: true` | cancella |
-| `list` | | elenco |
-
-- `time`: `"18:00"`, con `days` (come le sveglie) per ripeterlo, o `date`.
-- `at`: data e ora ISO, `"2026-11-26T18:00"`.
-- `in_minutes`: tra quanti minuti.
-- `listen`: `true` per far ascoltare all'Echo la risposta dopo il promemoria.
-
-**Risposta.** `{"echo": "…", "reminders": [{"id", "text", "next", "time", "days", "listen"}]}`
-
-```python
-await bridge("/api/reminders", {"text": "chiamare Marco", "time": "18:00"})
-await bridge("/api/reminders", {"text": "buttare la plastica", "time": "21:00", "days": "mar"})
-```
-
-**Note sull'interazione**
-
-- **"Non disturbare":** con "non disturbare" attivo, anche quello della [modalità notte](#modalità-notte), il
-  promemoria aspetta che finisca, come su Alexa.
-- **Echo impegnato:** se l'Echo non riesce a riprodurlo, per esempio perché sta parlando, il bridge riprova ogni
-  minuto.
-- Un promemoria senza ripetizione viene tolto dopo essere stato detto.
-
----
-
-## Notifiche
-
-**Descrizione.** Come le notifiche di Alexa: un tool lascia un messaggio senza interrompere, l'anello dell'Echo pulsa
-giallo, e quando chiedi "Alexa, che notifiche ho?" l'agente le legge con lo strumento MCP `read_notifications`, che
-spegne anche l'anello. Sono adatte a cose non urgenti: un pacco consegnato, un download finito durante la notte.
-
-**Endpoint.** `POST /api/notify` (`GET /api/notify` = elenco)
-
-| `action` | Altri campi | Effetto |
-|---|---|---|
-| `add` (default) | `text` (obbligatorio), `source` (chi la manda, per esempio `"backup"`) | lascia una notifica, anello giallo |
-| `list` | | elenco, senza segnarle come lette |
-| `read` / `clear` | `id` (facoltativo: una sola) | restituisce le notifiche e le segna come lette; spento l'anello se non ne restano |
-
-**Risposta.** `{"echo": "…", "notifications": [{"id", "text", "source", "at"}]}`, più `"cleared": true` con
-`read` e `clear`.
-
-```python
-await bridge("/api/notify", {"text": "Il pacco è stato consegnato", "source": "corriere", "echo": "all"})
-```
-
-**Note sull'interazione**
-
-- **L'anello giallo** usa la luce "Light ring" di hassmic, che esiste se l'Echo ha installato le sue animazioni
-  dell'anello (succede al primo avvio). Le luci proprie dell'Echo, come ascolto, risposta e volume, vengono prima, e
-  il giallo torna dopo.
-- Senza la luce dell'anello le notifiche funzionano lo stesso: restano in attesa finché l'agente non le legge.
-  Questo caso è l'unico provato sul simulatore, dove la luce manca.
-- Le notifiche restano salvate anche se il bridge si riavvia, e l'anello si riaccende quando l'Echo si ricollega.
-- Perché l'agente risponda a "che notifiche ho?", deve avere a disposizione lo strumento MCP `read_notifications`
-  del bridge.
-
----
-
-## Musica
-
-**Descrizione.** Musica sull'Echo da un URL, anche da YouTube. Il bridge decodifica la sorgente con ffmpeg e la manda
-al lettore Sendspin dell'Echo: come su Alexa, quando dici "Alexa" o arriva un annuncio la musica si abbassa senza
-fermarsi. Senza Sendspin (`SENDSPIN=0`) passa dal media player: il bridge la mette in pausa quando parli e poi la
-riprende.
-
-**Endpoint.** `POST /api/music` (`GET /api/music` = stato)
-
-| `action` | Altri campi | Effetto |
-|---|---|---|
-| `play` (default se c'è `url`) | `url` (obbligatorio), `headers`, `title`, `seek`, `live` | riproduce; sostituisce il brano in corso |
-| `pause` / `resume` / `stop` | | pausa, ripresa dal punto in cui era, stop |
-| `sleep` | `minutes` (0 annulla), `fade` (secondi, default 30) | si ferma tra N minuti, abbassandosi piano negli ultimi `fade` secondi, poi il volume torna com'era |
-| `status` | | stato |
-
-- `url`: l'URL diretto dell'audio (con yt-dlp `info["url"]`, non il link della pagina).
-- `headers`: le intestazioni HTTP che la sorgente vuole (con yt-dlp `info["http_headers"]`).
-- `seek`: da quale secondo partire.
-- `live: true`: radio e dirette, che non si possono riavvolgere.
-
-**Risposta.** `{"echo": "…", "state", "title", "url", "position", "live", "backend", "sleep"}`
-
-- `state`: `playing`, `paused` o `idle`. Nel ripiego dal media player anche `interrupted`, cioè in pausa per voce o
-  annuncio, e riprende da sola.
-- `backend`: `sendspin` o `url`.
-- `sleep`: `null`, oppure `{"stops_at", "seconds_left", "fade_seconds"}`.
-
-Esempio di un tool che cerca su YouTube e suona sull'Echo. Il tool continua a fare quello che fa oggi; cambia solo
-l'ultimo passaggio:
-
-```python
-import yt_dlp
-
-def audio_youtube(ricerca: str) -> dict:                 # quello che il tool fa già oggi
-    opts = {"format": "bestaudio/best", "quiet": True, "noplaylist": True}
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f"ytsearch1:{ricerca}", download=False)["entries"][0]
-    return {"url": info["url"], "headers": info.get("http_headers", {}), "title": info.get("title", ricerca)}
-
-@mcp.tool()
-async def riproduci(ricerca: str, echo: str = "") -> str:
-    audio = await asyncio.to_thread(audio_youtube, ricerca)          # yt-dlp è bloccante
-    await bridge("/api/music", {"action": "play", **audio, "echo": echo})
-    return f"In riproduzione sull'Echo: {audio['title']}"
-
-@mcp.tool()
-async def musica(comando: str, echo: str = "") -> str:              # pause, resume, stop
-    return (await bridge("/api/music", {"action": comando, "echo": echo}))["state"]
-```
-
-**Note sull'interazione**
-
 | Succede | Con Sendspin (default) | Nel ripiego dal media player |
 |---|---|---|
 | Dici "Alexa" | la musica si abbassa, l'Echo risponde sopra, poi torna al volume di prima | pausa, risposta, ripresa dal punto in cui era |
@@ -565,6 +365,9 @@ async def musica(comando: str, echo: str = "") -> str:              # pause, res
 | Il brano finisce | `idle`, e al webhook l'evento `finished` | uguale |
 | La sorgente non si apre (URL scaduto, 403) | `idle`, e al webhook l'evento `error` | uguale |
 
+- **Dopo "Alexa, stop" il tool non deve mandare altri brani.** Passa al successivo solo con l'evento `finished`, oppure,
+  se controlli lo stato, solo con `state: idle` **e** `reason: finished`. Con `paused`, con `idle` per altri motivi o se
+  il bridge non risponde, non fare nulla. Il brano in pausa resta in pausa anche se il bridge si riavvia.
 - **"Alexa, stop" da solo** (anche "Alexa, basta") lo gestisce l'Echo: non arriva all'agente. "Ferma la musica" sì.
 - **Coda e playlist:** le gestisce il tool, come nell'esempio. Quando arriva l'evento `finished` al webhook (`EVENT_WEBHOOK`), oppure
   controllando `GET /api/music` ogni tanto, il tool manda il `play` del brano successivo.
@@ -681,6 +484,28 @@ la musica. Gli URL li genera il bridge, quindi un tool non deve chiamarli.
 
 ---
 
+## Come si interrompe un tool
+
+"Alexa, stop" (o il tasto, o una nuova "Alexa") mentre l'agente lavora chiude subito la richiesta HTTP verso `LLM_URL`.
+Non serve altro: llama.cpp smette di generare e, se sta eseguendo un tool MCP, manda al server MCP
+`notifications/cancelled`. Se in mezzo c'è un altro agente, deve fare lo stesso quando il client chiude la connessione.
+
+- Un tool `async` dell'SDK MCP Python viene interrotto al primo `await`. Quindi il lavoro lungo va in
+  `await asyncio.to_thread(...)`: il thread finisce da solo, ma le righe dopo, per esempio il `play`, non partono.
+- Un tool sincrono, o un lavoro messo in background con `create_task`, non si ferma da solo. Usa l'evento `cancelled`
+  del webhook per annullarlo:
+
+```python
+async def evento_bridge(evento: dict):                   # nel POST ricevuto su EVENT_WEBHOOK
+    if evento.get("type") == "request" and evento.get("event") == "cancelled":
+        for t in list(_lavori):                          # i task in background, come negli annunci
+            t.cancel()
+```
+
+Quello che un tool ha già fatto (una luce accesa, un messaggio mandato) resta fatto.
+
+---
+
 ## Eventi che il bridge manda al webhook
 
 Non sono richieste in ingresso, ma completano l'interazione con i tool. Se `EVENT_WEBHOOK` è impostato, il bridge
@@ -694,5 +519,6 @@ il brano successivo.
 | esito di un Drop In | `{"echo", "type": "event", "entity": "drop_in_result", "event": "…"}` |
 | musica: brano finito | `{"echo", "type": "music", "event": "finished", "title"}` |
 | musica: sorgente non riproducibile | `{"echo", "type": "music", "event": "error", "title", "error"}` |
-| musica: pausa dall'Echo ("stop", tasto) | `{"echo", "type": "music", "event": "paused", "title"}` |
+| musica: pausa | `{"echo", "type": "music", "event": "paused", "title", "by"}`; `by` è `echo` ("Alexa, stop", tasto) o `tool` |
+| richiesta interrotta mentre l'agente lavorava ("Alexa, stop", tasto, una nuova "Alexa") | `{"echo", "type": "request", "event": "cancelled", "text"}`; `text` è la richiesta interrotta |
 | azioni che l'Echo chiede e il bridge non gestisce | `{"echo", "type": "action", "service", "data"}` |

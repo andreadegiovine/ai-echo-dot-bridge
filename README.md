@@ -194,6 +194,9 @@ nano /etc/echo-bridge/echo-bridge.env
   esempio `echo-show-8-5695c4-20261222`: ogni Echo ha la sua conversazione, nuova ogni giorno. L'id è il nome di rete
   dell'Echo (in Wyoming il suo indirizzo), la data segue `TIMEZONE`. Il nome dell'header si cambia con
   `LLM_CHAT_HEADER`, `off` lo toglie.
+- **"Alexa, stop" mentre l'agente lavora** chiude la richiesta: llama.cpp smette di generare e annulla il tool in corso.
+  Con `LLM_CHAT_HEADER=X-Conversation-Id` llama.cpp continuerebbe anche a connessione chiusa, quindi il bridge manda
+  anche `DELETE /v1/stream`. Cosa deve fare un tool: [REQUESTS.md](REQUESTS.md#come-si-interrompe-un-tool).
 - **Unica eccezione, le domande di seguito:** se la risposta si chiude con una domanda (anche seguita da una o
   due frasi brevi, oppure "Dimmi quale…") l'Echo riascolta senza "Alexa" per `FOLLOWUP_WAIT_S` secondi (10), e nella
   richiesta successiva il bridge mette anche la domanda e la risposta di prima, altrimenti un "sì" non avrebbe senso.

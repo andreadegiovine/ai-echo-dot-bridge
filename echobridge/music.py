@@ -9,21 +9,63 @@ che arriva mentre suona viene scartato. Il bridge quindi:
   - non la riprende se hai detto "Alexa, stop", o se il tool l'ha fermata o messa in pausa.
 """
 import asyncio
+import json
 import logging
+import os
 import time
 
 import aioesphomeapi as api
 
 from . import audio
+from . import config as c
 
 log = logging.getLogger("echo-bridge")
 IDLE_STATES = {api.MediaPlayerState.IDLE, api.MediaPlayerState.OFF, api.MediaPlayerState.NONE}
 
 
+class Saved:
+    """Il brano di ogni Echo in STATE_DIR/music.json: dopo un riavvio del bridge risulta in pausa dov'era, non "idle",
+    che per un tool con una coda vorrebbe dire "finito, suona il prossimo"."""
+
+    def __init__(self, key):
+        self.path, self.key = os.path.join(c.STATE_DIR, "music.json"), key
+
+    def _read(self):
+        try:
+            with open(self.path) as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def load(self):
+        s = self._read().get(self.key)
+        return s if isinstance(s, dict) and {"url", "title", "headers", "live", "position"} <= s.keys() else None
+
+    def save(self, session):
+        data = self._read()
+        if session is None and self.key not in data:
+            return
+        data.pop(self.key, None)
+        if session:
+            data[self.key] = session
+        try:
+            os.makedirs(c.STATE_DIR, mode=0o700, exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self.path)
+        except OSError as e:
+            log.warning("stato della musica non salvato: %s", e)
+
+
 class Music:
     def __init__(self, echo):
         self.echo = echo
-        self.session = None          # dict: url, headers, title, live, position
+        self.saved = Saved(echo.label)
+        self.session = self.saved.load()     # dict: url, headers, title, live, position
+        self.paused_by = "restart" if self.session else None     # echo | tool | restart
+        self.reason = None           # perché è idle: finished | error | stopped (None: niente da quando è partito)
         self.stream = None
         self.playing = False         # l'Echo la sta suonando (secondo il bridge)
         self.interrupted = False     # in pausa per voce o annuncio: riprende da sola
@@ -37,9 +79,10 @@ class Music:
 
     def status(self):
         if not self.session:
-            return {"state": "idle", "backend": "url"}
+            return {"state": "idle", "reason": self.reason, "backend": "url"}
         s = self.session
-        return {"state": "playing" if self.playing else ("interrupted" if self.interrupted else "paused"),
+        state = "playing" if self.playing else ("interrupted" if self.interrupted else "paused")
+        return {"state": state, **({"paused_by": self.paused_by} if state == "paused" else {}),
                 "title": s["title"], "url": s["url"], "position": round(self._position()), "live": s["live"], "backend": "url"}
 
     def _position(self):
@@ -63,8 +106,12 @@ class Music:
     def pause(self):
         if not self.session:
             return self.status()
+        was_on = self.playing or self.interrupted
         self._halt(stop_echo=self.playing)
-        self.interrupted = False
+        self.interrupted, self.paused_by = False, "tool"
+        self.saved.save(self.session)
+        if was_on:
+            self._event("paused", self.session["title"], by="tool")
         log.info("%s: musica in pausa a %d s", self.echo.name, self.session["position"])
         return self.status()
 
@@ -82,7 +129,8 @@ class Music:
         self._halt(stop_echo=self.playing)
         if self.session:
             log.info("%s: musica fermata", self.echo.name)
-        self.session, self.interrupted = None, False
+        self.session, self.interrupted, self.reason = None, False, "stopped"
+        self.saved.save(None)
         return self.status()
 
     # ------------------------------------------------------------ interno
@@ -93,6 +141,7 @@ class Music:
         self.echo.cli.media_player_command(self.echo.media_player().key, media_url=self.echo.url(self.stream.path),
                                            announcement=False)
         self.started_at, self.playing = time.monotonic(), True
+        self.saved.save(s)
         self.media_idle.clear()
         log.info("%s: musica \"%s\"%s", self.echo.name, s["title"],
                  f" da {s['position']:.0f} s" if s["position"] > 1 and not s["live"] else "")
@@ -147,7 +196,9 @@ class Music:
         if not (self.session and self.interrupted):
             return
         if aborted:                              # "Alexa, stop": la musica resta in pausa
-            self.interrupted = False
+            self.interrupted, self.paused_by = False, "echo"
+            self.saved.save(self.session)
+            self._event("paused", self.session["title"], by="echo")
             log.info("%s: \"stop\": musica in pausa a %d s", self.echo.name, self.session["position"])
             return
         self._schedule_resume()
@@ -184,19 +235,25 @@ class Music:
         title = self.session["title"]
         if stream and stream.finished:
             log.info("%s: brano finito: %s", self.echo.name, title)
-            self.session = None
+            self.session, self.reason = None, "finished"
+            self.saved.save(None)
             self._event("finished", title)
         elif stream and stream.error:
             log.error("%s: musica non riproducibile: %s", self.echo.name, stream.error)
-            self.session = None
+            self.session, self.reason = None, "error"
+            self.saved.save(None)
             self._event("error", title, stream.error)
         else:
             log.info("%s: musica fermata sull'Echo, in pausa a %d s", self.echo.name, self.session["position"])
-            self._event("paused", title)
+            self.paused_by = "echo"
+            self.saved.save(self.session)
+            self._event("paused", title, by="echo")
 
-    def _event(self, what, title, error=""):
+    def _event(self, what, title, error="", by=""):
         """Al webhook (EVENT_WEBHOOK): così il tool musica sa quando far partire il brano successivo."""
         payload = {"echo": self.echo.name, "type": "music", "event": what, "title": title}
         if error:
             payload["error"] = error
+        if by:
+            payload["by"] = by
         self.echo.hub.webhook(payload)

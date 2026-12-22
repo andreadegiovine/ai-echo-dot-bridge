@@ -12,6 +12,7 @@ Cosa replica di Home Assistant, con lo stesso protocollo (aioesphomeapi, la libr
 """
 import asyncio
 import base64
+import contextlib
 import dataclasses
 import enum
 import logging
@@ -293,6 +294,13 @@ class EsphomeEcho:
         if task is self.run_task:                                 # non sostituita da una richiesta più nuova
             self.url_music.on_run_end(aborted=self._abort)                                                  # 0 = audio sulla connessione API
 
+    def _reply_cut(self, run):
+        """"Alexa, stop" mentre l'Echo parla: taglia la voce e basta, al bridge non arriva altro che l'audio chiuso."""
+        if run is self.run_task and not run.done():
+            log.info("%s: risposta tagliata sull'Echo", self.name)
+            run.cancel()
+            self._send(Ev.VOICE_ASSISTANT_RUN_END)
+
     async def _va_stop(self, abort):
         if abort:
             self._abort = True
@@ -366,6 +374,8 @@ class EsphomeEcho:
                 self._send(Ev.VOICE_ASSISTANT_RUN_END)
                 return
             self._send(Ev.VOICE_ASSISTANT_STT_END, {"text": text})
+            if text.strip(" .!?,").lower() in ("stop", "basta"):
+                await asyncio.sleep(1)                            # se è per la musica o la suoneria l'Echo annulla qui
             if whispered:
                 stream.gain = speech.whisper_gain()
             await self._reply(text, stream)
@@ -407,21 +417,29 @@ class EsphomeEcho:
                     await asyncio.sleep(0.5)
 
         ka = asyncio.get_running_loop().create_task(keepalive())
+        run = asyncio.current_task()
+        stream.on_abandoned = lambda: self._reply_cut(run)
         try:
             try:
-                async for sentence in speech.sentences(speech.ask_agent(messages, user=self.name, device=self.node or self.label)):
-                    said.append(sentence)
-                    log.info("%s: risposta: %s", self.name, sentence)
-                    await stream.feed_sentence(sentence)
-                    if not ka.done() and stream.first_audio.is_set():
-                        ka.cancel()
-                    go()
+                answer = speech.sentences(speech.ask_agent(messages, user=self.name, device=self.node or self.label))
+                async with contextlib.aclosing(answer):
+                    async for sentence in answer:
+                        said.append(sentence)
+                        log.info("%s: risposta: %s", self.name, sentence)
+                        await stream.feed_sentence(sentence)
+                        if not ka.done() and stream.first_audio.is_set():
+                            ka.cancel()
+                        go()
             except (speech.httpx.HTTPError, OSError) as e:
                 log.error("%s: agente non raggiungibile: %s", self.name, e)
                 ka.cancel()
                 said = []
                 await stream.feed_sentence(c.ERROR_PHRASE)
                 go()
+        except asyncio.CancelledError:
+            log.info("%s: agente fermato: %r", self.name, text)
+            self.hub.webhook({"echo": self.name, "type": "request", "event": "cancelled", "text": text})
+            raise
         finally:
             ka.cancel()
         reply = " ".join(said)

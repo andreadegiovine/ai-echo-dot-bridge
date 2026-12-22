@@ -24,7 +24,7 @@ class Stt(AsyncEventHandler):
         elif AudioStop.is_type(ev.type):
             LOG.write(f"stt: {self.n} bytes ({self.n / 32000:.2f} s)\n")
             HEARD[0] += 1
-            await self.write_event(Transcript(text="" if NOISE and HEARD[0] == 2 else "Alexa, che tempo fa domani?").event())
+            await self.write_event(Transcript(text="" if NOISE and HEARD[0] == 2 else os.environ.get("FAKE_HEARD", "Alexa, che tempo fa domani?")).event())
             return False
         return True
 
@@ -44,13 +44,23 @@ class Tts(AsyncEventHandler):
 
 async def llm(reader, writer):
     head = await reader.readuntil(b"\r\n\r\n")
+    if head.startswith(b"DELETE"):
+        LOG.write(f"llm: {head.split(b' HTTP')[0].decode()}\n")
+        writer.write(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"); await writer.drain(); writer.close()
+        return
     length = int([l for l in head.decode().split("\r\n") if l.lower().startswith("content-length")][0].split(":")[1])
     chat = next((l.split(":", 1)[1].strip() for l in head.decode().split("\r\n") if l.lower().startswith("x-openwebui-chat-id:")), "")
     body = json.loads(await reader.readexactly(length))
     LOG.write(f"llm: messages={json.dumps(body['messages'], ensure_ascii=False)} stream={body['stream']}\n")
     LOG.write(f"chat-id: {chat}\n")
     writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
-    await asyncio.sleep(SLOW)
+    try:
+        await writer.drain()
+        await asyncio.wait_for(reader.read(1), SLOW or 0.001)     # il tool lavora; EOF: il client ha chiuso, come in llama.cpp
+        LOG.write("llm: interrotta dal client\n"); writer.close()
+        return
+    except asyncio.TimeoutError:
+        pass
     CALLS[0] += 1
     pieces = ["<think>devo usare lo strumento meteo</think>", "Domani a Roma ", "**sole** e 22 gradi. ", "Ti serve", " altro?"]
     if NOISE:

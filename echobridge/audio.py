@@ -32,6 +32,8 @@ class AudioStream:
         self.changed = asyncio.Event()
         self.created = time.monotonic()
         self.first_audio = asyncio.Event()
+        self.readers = 0
+        self.on_abandoned = None                  # l'Echo ha smesso di ascoltare prima della fine
         _streams[self.id] = self
         _gc()
 
@@ -71,14 +73,24 @@ class AudioStream:
 
     async def read(self):
         i = 0
-        while True:
-            while i < len(self.parts):
-                yield self.parts[i]
-                i += 1
-            if self.done:
-                return
-            ev = self.changed
-            await ev.wait()
+        self.readers += 1
+        try:
+            while True:
+                while i < len(self.parts):
+                    yield self.parts[i]
+                    i += 1
+                if self.done:
+                    return
+                ev = self.changed
+                await ev.wait()
+        finally:
+            self.readers -= 1
+            if not self.done:
+                asyncio.get_running_loop().call_later(1, self._check_abandoned)     # l'Echo può anche riaprirlo
+
+    def _check_abandoned(self):
+        if not self.done and not self.readers and self.on_abandoned:
+            self.on_abandoned()
 
     async def feed_sentence(self, text):
         """Sintetizza una frase con Piper dentro questo flusso."""

@@ -63,6 +63,8 @@ class SendspinMusic:
         self.ready = False
         self.session = None             # dict: url, headers, title, live, position
         self.state = "idle"             # idle | playing | paused
+        self.saved = echo.url_music.saved
+        self.paused_by = self.reason = None                       # come in music.Music
         self._feeder = None
         self._started_at = 0.0
         self._sent_s = 0.0
@@ -97,6 +99,9 @@ class SendspinMusic:
             log.warning("%s: il lettore Sendspin non risponde: musica dal media player", self.echo.name)
             return
         self.ready = True
+        old = self.echo.url_music
+        if self.session is None and old.session and not old.playing and not old.interrupted:    # brano di prima del riavvio
+            self.session, self.state, self.paused_by, old.session = old.session, "paused", old.paused_by, None
         log.info("%s: lettore Sendspin %s: la musica si abbassa da sola per voce e annunci",
                  self.echo.name, "abbinato" if not paired else "collegato")
 
@@ -120,7 +125,7 @@ class SendspinMusic:
             return
         if isinstance(ev, ControllerPauseEvent) and self.state == "playing":
             log.info("%s: pausa dall'Echo (\"stop\" o tasto)", self.echo.name)
-            self.pause()
+            self.pause("echo")
         elif isinstance(ev, ControllerPlayEvent) and self.state == "paused":
             log.info("%s: ripresa dall'Echo (tasto)", self.echo.name)
             self.resume()
@@ -131,9 +136,9 @@ class SendspinMusic:
 
     def status(self):
         if not self.session:
-            return {"state": "idle", "backend": "sendspin"}
+            return {"state": "idle", "reason": self.reason, "backend": "sendspin"}
         s = self.session
-        return {"state": self.state, "title": s["title"], "url": s["url"], "position": round(self._position()),
+        return {"state": self.state, **({"paused_by": self.paused_by} if self.state == "paused" else {}), "title": s["title"], "url": s["url"], "position": round(self._position()),
                 "live": s["live"], "backend": "sendspin"}
 
     def _position(self):
@@ -147,13 +152,14 @@ class SendspinMusic:
         self._start()
         return self.status()
 
-    def pause(self):
+    def pause(self, by="tool"):
         if self.session and self.state == "playing":
             self.session["position"] = self._position()
             self._cancel()
-            self.state = "paused"
+            self.state, self.paused_by = "paused", by
+            self.saved.save(self.session)
             log.info("%s: musica in pausa a %d s", self.echo.name, self.session["position"])
-            self._event("paused")
+            self._event("paused", by=by)
         return self.status()
 
     def resume(self):
@@ -165,7 +171,8 @@ class SendspinMusic:
         if self.session:
             log.info("%s: musica fermata", self.echo.name)
         self._cancel()
-        self.session, self.state = None, "idle"
+        self.session, self.state, self.reason = None, "idle", "stopped"
+        self.saved.save(None)
         return self.status()
 
     # ------------------------------------------------------------ flusso
@@ -177,6 +184,7 @@ class SendspinMusic:
         self.state = "playing"
         self._feeder = asyncio.get_running_loop().create_task(self._feed(cl, dict(self.session), prev))
         s = self.session
+        self.saved.save(s)
         log.info("%s: musica \"%s\" (Sendspin)%s", self.echo.name, s["title"],
                  f" da {s['position']:.0f} s" if s["position"] > 1 and not s["live"] else "")
 
@@ -241,7 +249,14 @@ class SendspinMusic:
         if asyncio.current_task() is not self._feeder:
             return
         title = s["title"]
-        self._feeder, self.session, self.state = None, None, "idle"
+        if error and proc.returncode == 255 or (proc.returncode or 0) < 0:       # ffmpeg chiuso da un segnale: il sistema
+            self.session["position"] = self._position()                          # si ferma, il brano non è sbagliato
+            self._feeder, self.state, self.paused_by = None, "paused", "restart"
+            self.saved.save(self.session)
+            log.info("%s: musica interrotta dal sistema a %d s", self.echo.name, self.session["position"])
+            return
+        self._feeder, self.session, self.state, self.reason = None, None, "idle", "finished" if finished else "error"
+        self.saved.save(None)
         if finished:
             log.info("%s: brano finito: %s", self.echo.name, title)
             self._event("finished", title)
@@ -249,9 +264,11 @@ class SendspinMusic:
             log.error("%s: musica non riproducibile: %s", self.echo.name, error)
             self._event("error", title, error)
 
-    def _event(self, what, title=None, error=""):
+    def _event(self, what, title=None, error="", by=""):
         payload = {"echo": self.echo.name, "type": "music", "event": what,
                    "title": title or (self.session or {}).get("title", "")}
         if error:
             payload["error"] = error
+        if by:
+            payload["by"] = by
         self.echo.hub.webhook(payload)

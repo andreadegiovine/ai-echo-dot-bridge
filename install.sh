@@ -104,6 +104,7 @@ User=echobridge
 EnvironmentFile=/etc/echo-bridge/echo-bridge.env
 WorkingDirectory=$APP
 ExecStart=$APP/venv/bin/python -m echobridge
+KillMode=mixed
 Restart=always
 RestartSec=5
 
