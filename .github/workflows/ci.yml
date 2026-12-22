@@ -61,6 +61,7 @@ jobs:
       - name: Numeri in parole, "Alexa" seguito da una pausa
         run: |
           .venv/bin/python tests/spoken_test.py
+          .venv/bin/python tests/stt_window_test.py
           ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/wake_pause_test.py
 
       - name: Test end-to-end (modalità Wyoming)

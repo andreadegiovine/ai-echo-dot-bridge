@@ -2,7 +2,7 @@
 # Installa echo-bridge + faster-whisper + Piper in un container Debian 13. Da eseguire come root nel container,
 # dalla cartella del repository https://github.com/andreadegiovine/ai-echo-dot-bridge:  bash install.sh
 # Variabili opzionali: STT (parakeet, turbo, oppure un modello faster-whisper; resta salvata in echo-bridge.env come STT_MODEL),
-# THREADS (default nproc),
+# THREADS (default nproc; resta salvata),
 # VOICE: serena, kokoro-sara, supertonic-f1 … supertonic-f5, dii, oppure una voce Piper (default it_IT-paola-medium); VOICE_SPEED (es. 1.1).
 # VOICE e VOICE_SPEED restano salvate in echo-bridge.env (TTS_VOICE, TTS_SPEED) per gli aggiornamenti.
 set -euo pipefail
@@ -21,7 +21,8 @@ VOICE=${VOICE:-$(saved TTS_VOICE)}; VOICE=${VOICE:-it_IT-paola-medium}
 VOICE_SPEED=${VOICE_SPEED:-$(saved TTS_SPEED)}; VOICE_SPEED=${VOICE_SPEED:-1.0}
 [[ $VOICE =~ ^(serena|kokoro-sara|supertonic-f[1-5]|dii|[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z_]+)$ ]] || { echo "VOICE=$VOICE non esiste"; exit 1; }
 [[ $VOICE_SPEED =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ ! $VOICE_SPEED =~ ^0+(\.0+)?$ ]] || { echo "VOICE_SPEED: serve un numero maggiore di 0, es. 1.1"; exit 1; }
-THREADS=${THREADS:-$(nproc)}
+THREADS=${THREADS:-$(saved THREADS)}; THREADS=${THREADS:-$(nproc)}
+[[ $THREADS =~ ^[1-9][0-9]*$ ]] || { echo "THREADS=$THREADS non valido"; exit 1; }
 APP=/opt/echo-bridge
 
 echo "==> Pacchetti di sistema"
@@ -47,6 +48,8 @@ echo "==> Servizi systemd"
 for kv in "TTS_VOICE=$VOICE" "TTS_SPEED=$VOICE_SPEED" "STT_MODEL=$STT"; do
   if grep -q "^${kv%%=*}=" $ENV_FILE; then sed -i "s|^${kv%%=*}=.*|$kv|" $ENV_FILE; else echo "$kv" >> $ENV_FILE; fi
 done
+[ "$THREADS" = "$(nproc)" ] && sed -i '/^THREADS=/d' $ENV_FILE || { sed -i '/^THREADS=/d' $ENV_FILE; echo "THREADS=$THREADS" >> $ENV_FILE; }
+grep -q '^WYO_WHISPER_INITIAL_PROMPT=' $ENV_FILE || grep '^WYO_WHISPER_INITIAL_PROMPT=' echo-bridge.env >> $ENV_FILE
 case $VOICE in
   serena|kokoro-sara|supertonic-f[1-5]|dii)
     TTS_CMD="echobridge.tts_server --voice $VOICE --speed $VOICE_SPEED --threads $THREADS --data-dir /var/lib/echo-bridge/voci" ;;
@@ -62,7 +65,8 @@ Wants=network-online.target
 [Service]
 User=echobridge
 EnvironmentFile=/etc/echo-bridge/echo-bridge.env
-ExecStart=$APP/venv/bin/python -m wyoming_faster_whisper --uri tcp://127.0.0.1:10300 \\
+WorkingDirectory=$APP
+ExecStart=$APP/venv/bin/python -m echobridge.stt_server --uri tcp://127.0.0.1:10300 \\
   $STT_ARGS --language it \\
   --cpu-threads $THREADS --data-dir /var/lib/echo-bridge/whisper
 Restart=always

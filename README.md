@@ -567,8 +567,14 @@ Prove su comandi di casa, voci sintetiche in una stanza simulata, 4 core (Parake
 | Frasi giuste, stanza quieta | 85% | 90% |
 | Frasi giuste, inizio tagliato di 0,12 s | 32% | 60% |
 | Frasi giuste, TV accesa | 38% | 80% |
-| Tempo per frase | 0,25 s | 3,1 s |
+| Tempo per frase | 0,25 s | circa 1 s |
 | RAM | circa 1,3 GB | circa 2 GB |
+
+Il tempo di turbo è con [`stt_server.py`](echobridge/stt_server.py): Whisper di suo elabora sempre 30 secondi di audio,
+qui solo 10 (`STT_WINDOW`, più se la frase è lunga). Su 40 frasi che iniziano con "Alexa", metà con la TV accesa: 1 s
+invece di 4,9 s nella stessa prova, e 38 giuste in entrambi i casi. I nomi propri vengono scritti
+meglio se li aggiungi a `WYO_WHISPER_INITIAL_PROMPT`. Se la CPU ha l'hyper-threading, prova anche
+`THREADS=<core fisici> bash install.sh`.
 
 Con una GPU NVIDIA turbo è molto più veloce: si può far girare `wyoming-faster-whisper` su quella macchina e puntarci
 `STT_URI`.
