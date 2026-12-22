@@ -6,7 +6,7 @@
 
 L'Echo viene sbloccato con [echo-dot-assist (hassmic)](https://github.com/Gamer92000/echo-dot-assist). Questo
 repository contiene il bridge che prende il posto di Home Assistant: parla con l'Echo con lo stesso protocollo
-(ESPHome) e lo collega a faster-whisper, Piper e al tuo agente (llama.cpp + server MCP), tutto in un container LXC
+(ESPHome) e lo collega a Parakeet, Piper e al tuo agente (llama.cpp + server MCP), tutto in un container LXC
 su Proxmox. Così restano tutte le funzioni native di hassmic (timer, annunci, domande di seguito, sussurro, più Echo
 che non rispondono tutti insieme), e il bridge le offre all'agente come strumenti MCP.
 
@@ -32,7 +32,7 @@ che non rispondono tutti insieme), e il bridge le offre all'agente come strument
  ┌──────────────────────────────────────────┐  ESPHome   ┌────────────────────────────────────────┐
  │ wake word "Alexa" (motore Amazon, locale)│  cifrato   │ echobridge (fa la parte di Home Ass.)  │
  │ microfoni + cancellazione eco Amazon     │  :26053    │  ├─ VAD (fine frase)                   │
- │ tasti, mute hardware, anello LED         │◀──────────▶│  ├─ faster-whisper :10300 (STT, it)    │
+ │ tasti, mute hardware, anello LED         │◀──────────▶│  ├─ Parakeet v3 :10300 (STT, it)       │
  │ timer, annunci, sussurro (modello Amazon)│            │  ├─ agente (API OpenAI) ───────────────┼──▶ llama.cpp
  │ arbitraggio tra più Echo, Drop In        │  HTTP      │  ├─ Piper :10200 (TTS, it)             │
  │ firewall: solo rete locale, mai Amazon   │──────────▶ │  └─ :8124 audio delle risposte, MCP ◀──┼─── agente (strumenti)
@@ -58,8 +58,8 @@ riavvio, notifiche, annunci e timer a tutti gli Echo, timer per spegnere la musi
 entrano nella stessa rete di arbitraggio, agente lento oltre i 30 s, musica da una
 sorgente Opus come quelle di YouTube via Sendspin (abbinamento automatico e salvato, musica abbassata e mai interrotta
 durante "Alexa" e gli annunci, "Alexa, stop", tasto azione, fine del brano, errore) e nel ripiego dal media player
-(pausa e ripresa), attraverso gli strumenti MCP e l'API REST. In modalità Wyoming: voce, sussurro stimato, agente lento. **Non è stato provato su un Echo vero, né
-con Whisper e Piper veri**: la prima prova reale sarà la tua.
+(pausa e ripresa), attraverso gli strumenti MCP e l'API REST. In modalità Wyoming: voce, sussurro stimato, agente lento. Su un Echo vero, uno
+Show 8 di 1ª generazione, sono provate le richieste vocali e le risposte: il resto solo sul simulatore.
 
 ---
 
@@ -100,11 +100,11 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/community-scripts/Proxmo
 ```
 
 - Lo script crea un container Debian 13 **non privilegiato**. Le variabili `var_*` cambiano i valori predefiniti
-  (1 core e 512 MB sono troppo pochi per Whisper).
+  (1 core e 512 MB sono troppo pochi per il riconoscimento vocale).
 - Se il menu chiede "Default" o "Advanced", scegli **Advanced** e controlla CPU 4, RAM 4096, disco 16 e hostname
   `echo-bridge`. Dagli un **IP statico** o una riserva DHCP.
-- Risorse indicative: `small-int8` di Whisper usa circa 1 GB di RAM e 1–2 s per frase su 4 core moderni. Piper è
-  leggerissimo.
+- Risorse indicative: Parakeet (il riconoscimento vocale) occupa circa 650 MB di disco e 1,3 GB di RAM, e impiega
+  circa 0,3 s per frase su 4 core. Piper è leggerissimo.
 
 ### A2. Scarica il bridge nel container
 
@@ -118,13 +118,14 @@ cd /root/ai-echo-dot-bridge
 ```
 
 **Aggiornare in seguito:** `cd /root/ai-echo-dot-bridge && git pull && bash install.sh`. La configurazione in
-`/etc/echo-bridge/echo-bridge.env` non viene sovrascritta. Poi `systemctl restart echo-bridge`.
+`/etc/echo-bridge/echo-bridge.env` non viene sovrascritta: le opzioni nuove vanno aggiunte a mano. I servizi già
+attivi vengono riavviati da soli.
 
 ### A3. Installa STT, TTS e bridge
 
 ```bash
 bash install.sh
-# Opzioni: WHISPER_MODEL=medium-int8 bash install.sh   (più preciso in italiano, circa 3 volte più lento)
+# Opzioni: WHISPER_MODEL=medium-int8 bash install.sh   (Whisper al posto di Parakeet: più lento)
 #          PIPER_VOICE=it_IT-riccardo-x_low bash install.sh (voce maschile)
 ```
 
@@ -132,12 +133,13 @@ Lo script:
 
 - installa Python, crea l'utente `echobridge` e il venv in `/opt/echo-bridge` con le librerie sotto;
 - crea tre servizi systemd: `wyoming-whisper`, `wyoming-piper` ed `echo-bridge`;
-- al primo avvio scarica il modello Whisper e la voce Piper da Hugging Face, quindi il container deve uscire su internet.
+- al primo avvio scarica il modello Parakeet da GitHub (circa 500 MB) e la voce Piper da Hugging Face, quindi il container deve uscire su internet.
 
 | Libreria | A cosa serve |
 |---|---|
 | `wyoming` 1.11.0 | protocollo per parlare con Whisper e Piper (e con l'Echo in modalità Wyoming) |
-| `wyoming-faster-whisper` 3.9.1 | server STT (faster-whisper / CTranslate2) |
+| `wyoming-faster-whisper` 3.9.1 | server STT: fa girare Parakeet (predefinito) o Whisper |
+| `sherpa-onnx` 1.13.8 | motore di Parakeet v3 |
 | `wyoming-piper` 2.5.4 | server TTS (Piper) |
 | `webrtcvad-wheels` 2.0.14 | rileva quando hai smesso di parlare |
 | `httpx` 0.28.1 | chiamate in streaming all'agente |
@@ -172,9 +174,13 @@ nano /etc/echo-bridge/echo-bridge.env
 - Prompt di sistema, contesto e strumenti li gestisce llama.cpp: il bridge manda solo la domanda trascritta, come
   unico messaggio `user`, e nel campo `user` della richiesta il nome dell'Echo che ha chiesto. Dalla risposta toglie
   comunque `<think>`, `*`, `#`, URL ed emoji, perché viene letta ad alta voce.
+- **Conversazione:** ogni richiesta porta l'header `X-OpenWebUI-Chat-Id` con `<id dell'Echo>-<data di oggi>`, per
+  esempio `echo-show-8-5695c4-20261222`: ogni Echo ha la sua conversazione, nuova ogni giorno. L'id è il nome di rete
+  dell'Echo (in Wyoming il suo indirizzo), la data segue `TIMEZONE`. Il nome dell'header si cambia con
+  `LLM_CHAT_HEADER`, `off` lo toglie.
 - **Unica eccezione, le domande di seguito:** se la risposta finisce con "?" l'Echo riascolta senza "Alexa", e nella
   richiesta successiva il bridge mette anche la domanda e la risposta di prima, altrimenti un "sì" non avrebbe senso.
-  Per non mandarle: `FOLLOWUP_CONTEXT=0`. Per non riascoltare affatto: `FOLLOWUP=0`.
+  Per non mandarle, per esempio se il server tiene già la conversazione: `FOLLOWUP_CONTEXT=0`. Per non riascoltare affatto: `FOLLOWUP=0`.
 
 ### A5. Autotest del container (ancora senza Echo)
 
@@ -518,7 +524,7 @@ Perché passare dal bridge e non dare l'URL all'Echo direttamente:
 | L'agente non vede gli strumenti | indirizzo `http://<ip-echo-bridge>:8124/mcp` nel client MCP dell'agente, e `API_TOKEN` se impostato |
 | Si accende ma `non hai detto niente` | Volume della voce o `VAD_MODE=1`; aumenta `NO_SPEECH_S` |
 | Taglia la frase a metà | Aumenta `SILENCE_MS` (1000–1200) |
-| Trascrizioni sbagliate | `WHISPER_MODEL=medium-int8` (rilancia `install.sh` oppure modifica `/etc/systemd/system/wyoming-whisper.service`) |
+| Trascrizioni sbagliate | metti `SAVE_AUDIO=20`, riavvia `echo-bridge` e ascolta i WAV in `/var/lib/echo-bridge/state/audio`: se la voce è chiara sbaglia il modello (prova `WHISPER_MODEL=medium-int8 bash install.sh`), se è lontana, tagliata o coperta è l'audio. Poi rimetti `SAVE_AUDIO=0` |
 | Risposta lenta | `journalctl -u echo-bridge`: guarda dopo quanto arriva `risposta:`. Di solito è l'agente, quindi disattiva il "thinking" |
 | Errore STT o TTS | `journalctl -u wyoming-whisper -u wyoming-piper` |
 | Log dell'Echo | `adb shell cat /data/local/hassmic/boot.log` (USB, oppure `scripts/adb-wifi.sh <ip-echo>`) |

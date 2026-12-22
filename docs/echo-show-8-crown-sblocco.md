@@ -104,3 +104,23 @@ al bridge con `ECHO_HOSTS=<ip-dello-show>`.
 
 > Nota: lo smontaggio va rifatto solo per lo sblocco. Una volta installato hassmic, lo Show si richiude e funziona via
 > Wi-Fi come gli altri Echo.
+
+> Se dopo il rimontaggio risponde sullo schermo ma è **muto**, anche con i suoni di prova della pagina impostazioni,
+> controlla il cavo dell'altoparlante: si stacca facilmente. Togli l'alimentazione prima di riaprirlo.
+
+## 5. Plancia di Home Assistant sullo schermo (facoltativo)
+
+Il volto di hassmic non mostra pagine web: serve un'app. **Kiosk Satellite** si aggiunge anche a installazione fatta,
+senza rifare lo sblocco. Dal PC, nella cartella di echo-dot-assist usata per l'installazione:
+
+```sh
+scripts/kiosk-install.sh <ip-dello-show>
+```
+
+1. Apri `http://<ip-dello-show>:2324` dal PC, imposta la password di amministrazione, poi indirizzo di Home Assistant,
+   token e plancia.
+2. Lascia **spento** l'assistente vocale dell'app: il microfono serve a hassmic, che continua a parlare con il bridge.
+3. Se non parte da sola entro un minuto: pagina impostazioni dello Show, **Screen › Home app**.
+
+Home Assistant qui serve solo da pagina da mostrare: non aggiungere lo Show alla sua integrazione ESPHome.
+Per toglierla: `scripts/kiosk-install.sh --uninstall <ip-dello-show>`.

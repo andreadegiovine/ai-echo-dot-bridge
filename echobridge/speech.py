@@ -1,8 +1,11 @@
 """Servizi vocali e agente: STT (Wyoming), TTS (Wyoming), agente OpenAI-compatibile, fine frase, sussurro."""
 import asyncio
 import json
+import logging
+import os
 import re
 import time
+import wave
 
 import httpx
 import numpy as np
@@ -14,6 +17,7 @@ from wyoming.error import Error
 from wyoming.tts import Synthesize, SynthesizeVoice
 
 from . import config as c
+from .planner import now_local
 
 RATE, WIDTH, CH = 16000, 2, 1
 FRAME = 480 * WIDTH                                              # 30 ms a 16 kHz per webrtcvad
@@ -114,7 +118,36 @@ class Listener:
 
 
 
+def chat_id(device: str) -> str:
+    """Una conversazione al giorno per Echo: "echo-show-8-5695c4-20261222" (data nel fuso TIMEZONE)."""
+    return f"{re.sub(r'[^A-Za-z0-9_.-]+', '-', device).strip('-')}-{now_local():%Y%m%d}"
+
+
+def clean_transcript(text: str) -> str:
+    """Parakeet non ha il simbolo dei gradi e scrive "22<unk>"."""
+    text = re.sub(r"(\d)\s*<unk>", r"\1 gradi", text)
+    return re.sub(r"\s+", " ", text.replace("<unk>", " ")).strip()
+
+
+def save_audio(pcm: bytes):
+    """Per capire se sbaglia il riconoscimento o se il microfono sente male: le ultime SAVE_AUDIO richieste."""
+    d = os.path.join(c.STATE_DIR, "audio")
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        with wave.open(os.path.join(d, f"{now_local():%Y%m%d-%H%M%S-%f}.wav"), "wb") as w:
+            w.setnchannels(CH)
+            w.setsampwidth(WIDTH)
+            w.setframerate(RATE)
+            w.writeframes(pcm)
+        for old in sorted(f for f in os.listdir(d) if f.endswith(".wav"))[:-c.SAVE_AUDIO]:
+            os.remove(os.path.join(d, old))
+    except OSError as e:
+        logging.getLogger("echo-bridge").warning("audio della richiesta non salvato: %s", e)
+
+
 async def transcribe(pcm: bytes) -> str:
+    if c.SAVE_AUDIO > 0:
+        save_audio(pcm)
     async with AsyncClient.from_uri(c.STT_URI) as stt:
         await stt.write_event(Transcribe(language=c.STT_LANG).event())
         await stt.write_event(AudioStart(rate=RATE, width=WIDTH, channels=CH).event())
@@ -126,7 +159,7 @@ async def transcribe(pcm: bytes) -> str:
             if ev is None:
                 raise ConnectionError("STT ha chiuso la connessione")
             if Transcript.is_type(ev.type):
-                return Transcript.from_event(ev).text.strip()
+                return clean_transcript(Transcript.from_event(ev).text)
 
 
 async def synthesize(text: str):
@@ -146,11 +179,13 @@ async def synthesize(text: str):
                 raise RuntimeError(f"TTS: {Error.from_event(ev).text}")
 
 
-async def ask_agent(messages, user=None):
+async def ask_agent(messages, user=None, device=None):
     """Testo dell'agente, a pezzi man mano che arriva (streaming SSE) o tutto insieme."""
     headers = {"Content-Type": "application/json"}
     if c.LLM_API_KEY:
         headers["Authorization"] = f"Bearer {c.LLM_API_KEY}"
+    if device and c.LLM_CHAT_HEADER.lower() != "off":
+        headers[c.LLM_CHAT_HEADER] = chat_id(device)
     body = {"model": c.LLM_MODEL, "messages": messages, "stream": c.LLM_STREAM, **c.LLM_EXTRA}
     if user:
         body["user"] = user                                      # quale Echo ha chiesto (campo standard OpenAI)

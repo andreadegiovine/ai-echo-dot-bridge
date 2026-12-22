@@ -133,7 +133,7 @@ async def phase_a():
             hooks.append((await reader.readexactly(n)).decode(errors="replace"))
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"); await writer.drain(); writer.close()
         hook_srv = await asyncio.start_server(hook, "127.0.0.1", 18199)
-        s.start_fakes(); s.start_echo(); await asyncio.sleep(1.5); s.start_bridge(EVENT_WEBHOOK="http://127.0.0.1:18199/hook")
+        s.start_fakes(); s.start_echo(); await asyncio.sleep(1.5); s.start_bridge(EVENT_WEBHOOK="http://127.0.0.1:18199/hook", SAVE_AUDIO="1")
         ok = await wait_for(lambda: "collegato a \"Echo Dot\"" in read(s.bridge_log))
         check(ok, "il bridge si collega all'Echo")
         check("chiave di cifratura impostata" in read(s.bridge_log) and "cifrato: sì" in read(s.bridge_log),
@@ -157,6 +157,13 @@ async def phase_a():
         check(len(llm) >= 2 and llm[0].count('"role"') == 1 and llm[1].count('"role"') == 3,
               "domanda di seguito con il contesto della domanda prima (3 messaggi), la prima con uno solo")
         check(all('"role": "system"' not in l for l in llm), "nessun system prompt")
+        import datetime as dtm
+        from zoneinfo import ZoneInfo
+        ids = [l.split(": ", 1)[1] for l in read(s.fakes_log).splitlines() if l.startswith("chat-id:")]
+        want = f"echo-dot-{dtm.datetime.now(ZoneInfo('Europe/Rome')):%Y%m%d}"
+        check(len(ids) >= 2 and set(ids) == {want}, f"header X-OpenWebUI-Chat-Id: {ids}, atteso {want}")
+        wavs = os.listdir(os.path.join(s.dir, "bridge-state", "audio"))
+        check(len(wavs) == 1, f"SAVE_AUDIO=1: resta solo l'ultima richiesta: {wavs}")
 
         echos = (await mcp_call(s.http_port, "list_echos"))["echos"]
         check(isinstance(echos, list) and echos and echos[0]["name"] == "Echo Dot" and echos[0]["connected"],

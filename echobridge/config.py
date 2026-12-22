@@ -51,6 +51,7 @@ LLM_MODEL = env("LLM_MODEL", "local")
 LLM_API_KEY = env("LLM_API_KEY", "")
 LLM_STREAM = flag("LLM_STREAM", True)
 LLM_TIMEOUT = env("LLM_TIMEOUT", 120.0, float)
+LLM_CHAT_HEADER = env("LLM_CHAT_HEADER", "X-OpenWebUI-Chat-Id")   # "<id dell'Echo>-AAAAMMGG"; "off": non lo manda
 LLM_EXTRA = json.loads(env("LLM_EXTRA_JSON", "{}"))
 
 VAD_MODE = env("VAD_MODE", 2, int)
@@ -84,5 +85,7 @@ NIGHT_VOLUME = env("NIGHT_VOLUME", None, int)        # volume di notte, 0-100 (v
 SENDSPIN = flag("SENDSPIN", True)                    # musica via Sendspin (abbassa per voce e annunci) se l'Echo lo ha
 SENDSPIN_SERVER_PORT = env("SENDSPIN_SERVER_PORT", 8927, int)
 SENDSPIN_ECHO_PORT = env("SENDSPIN_ECHO_PORT", 28928, int)
+
+SAVE_AUDIO = env("SAVE_AUDIO", 0, int)                # tiene le ultime N richieste come WAV in STATE_DIR/audio (0: nessuna)
 
 LOG_LEVEL = env("LOG_LEVEL", "INFO")

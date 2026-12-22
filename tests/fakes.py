@@ -42,8 +42,10 @@ class Tts(AsyncEventHandler):
 async def llm(reader, writer):
     head = await reader.readuntil(b"\r\n\r\n")
     length = int([l for l in head.decode().split("\r\n") if l.lower().startswith("content-length")][0].split(":")[1])
+    chat = next((l.split(":", 1)[1].strip() for l in head.decode().split("\r\n") if l.lower().startswith("x-openwebui-chat-id:")), "")
     body = json.loads(await reader.readexactly(length))
     LOG.write(f"llm: messages={json.dumps(body['messages'], ensure_ascii=False)} stream={body['stream']}\n")
+    LOG.write(f"chat-id: {chat}\n")
     writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
     await asyncio.sleep(SLOW)
     CALLS[0] += 1

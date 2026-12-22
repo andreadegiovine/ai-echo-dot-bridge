@@ -391,7 +391,7 @@ class EsphomeEcho:
         ka = asyncio.get_running_loop().create_task(keepalive())
         try:
             try:
-                async for sentence in speech.sentences(speech.ask_agent(messages, user=self.name)):
+                async for sentence in speech.sentences(speech.ask_agent(messages, user=self.name, device=self.node or self.label)):
                     said.append(sentence)
                     log.info("%s: risposta: %s", self.name, sentence)
                     await stream.feed_sentence(sentence)
