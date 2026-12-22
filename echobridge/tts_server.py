@@ -1,0 +1,164 @@
+"""Voci italiane più naturali di Piper, con sherpa-onnx, dietro lo stesso protocollo Wyoming:
+    python -m echobridge.tts_server --voice kokoro-sara --uri tcp://127.0.0.1:10200 --data-dir <cartella>
+Il modello viene scaricato da GitHub al primo avvio. La voce chiesta dal client è ignorata: vale --voice."""
+import argparse
+import asyncio
+import functools
+import logging
+import os
+import re
+import shutil
+import tarfile
+import tempfile
+import urllib.request
+
+import numpy as np
+import sherpa_onnx as so
+from num2words import num2words
+from wyoming.audio import AudioChunk, AudioStart, AudioStop
+from wyoming.error import Error
+from wyoming.event import Event
+from wyoming.info import Attribution, Describe, Info, TtsProgram, TtsVoice
+from wyoming.server import AsyncEventHandler, AsyncServer
+from wyoming.tts import Synthesize
+
+log = logging.getLogger("tts")
+URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{}.tar.bz2"
+KOKORO, SUPERTONIC, DII = "kokoro-multi-lang-v1_0", "sherpa-onnx-supertonic-3-tts-int8-2026-05-11", "vits-piper-it_IT-dii-high"
+# nome: (modello, voce nel modello, velocità di base)
+VOICES = {"kokoro-sara": (KOKORO, 35, 1.0), "dii": (DII, 0, 1.0),
+          **{f"supertonic-f{i + 1}": (SUPERTONIC, i, 1.15) for i in range(5)}}
+
+MONTHS = "gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre"
+
+
+def _int(n):
+    return num2words(int(n), lang="it")
+
+
+def _decimal(m):
+    whole, dec = m.group(1), m.group(2)
+    zeros = len(dec) - len(dec.lstrip("0"))
+    return f"{_int(whole)} virgola " + " ".join(["zero"] * zeros + ([_int(dec)] if dec.strip("0") else []))
+
+
+def _time(m):
+    h, mi = int(m.group(1)), int(m.group(2))
+    return _int(h) + (f" e {_int(mi)}" if mi else "")
+
+
+def spoken(text: str) -> str:
+    """Numeri, ore e simboli in parole: non tutti i modelli leggono bene "19,5°C" o "7:30"."""
+    text = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", _time, text)
+    text = re.sub(r"\b((?:alle|dalle|le|ore)\s+)([01]?\d|2[0-3])\.([0-5]\d)\b(?![.,]?\d)",
+                  lambda m: m.group(1) + _time(re.match(r"(\d+):(\d+)", f"{m.group(2)}:{m.group(3)}")), text, flags=re.I)
+    text = re.sub(r"(?<![\w,.])[-−](?=\d)", "meno ", text)
+    text = re.sub(r"(?<=\d)\s*km/h\b", " chilometri orari", text)
+    text = re.sub(rf"\b1°?\s+(?={MONTHS})", "primo ", text, flags=re.I)
+    text = re.sub(r"(?<=\d)\s*°(?:\s*C\b)?", " gradi", text)
+    text = re.sub(r"(?<=\d)\s*%", " per cento", text)
+    text = re.sub(r"€\s*(\d+(?:[.,]\d+)*)", r"\1 euro", text)
+    text = re.sub(r"(?<=\d)\s*€", " euro", text)
+    text = re.sub(r"(?<=\d)\s*kWh\b", " chilowattora", text)
+    text = re.sub(r"(?<=\d)\s*W\b", " watt", text)
+    text = re.sub(r"(?<![\d.])\d{1,3}(?:\.\d{3})+(?![\d.])", lambda m: m.group(0).replace(".", ""), text)
+    text = re.sub(r"(?<![\d.,])(\d{1,12})[,.](\d{1,4})(?![\d]|[.,]\d)", _decimal, text)
+    text = re.sub(r"(?<![\w])\d{1,12}(?!\w)", lambda m: _int(m.group(0)), text)
+    text = re.sub(r"(?<!e )\buno gradi\b", "un grado", text)
+    return re.sub(r"\buno (?=(?:grado|euro|watt|minuto|secondo)\b)", "un ", text)
+
+
+def ensure(model: str, data_dir: str) -> str:
+    path = os.path.join(data_dir, model)
+    if not os.path.isdir(path):
+        os.makedirs(data_dir, exist_ok=True)
+        log.info("scarico %s", URL.format(model))
+        tmp = tempfile.mkdtemp(prefix=".parziale-", dir=data_dir)      # spostato solo se completo
+        try:
+            with urllib.request.urlopen(URL.format(model)) as r, tarfile.open(fileobj=r, mode="r|bz2") as tar:
+                tar.extractall(tmp, filter="data")
+            os.rename(os.path.join(tmp, model), path)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return path + "/"
+
+
+def load(voice: str, data_dir: str, threads: int):
+    model, sid, speed = VOICES[voice]
+    d = ensure(model, data_dir)
+    if model == KOKORO:
+        kw = {"kokoro": so.OfflineTtsKokoroModelConfig(model=d + "model.onnx", voices=d + "voices.bin", tokens=d + "tokens.txt",
+                                                       data_dir=d + "espeak-ng-data", lang="it")}
+    elif model == SUPERTONIC:
+        kw = {"supertonic": so.OfflineTtsSupertonicModelConfig(
+            duration_predictor=d + "duration_predictor.int8.onnx", text_encoder=d + "text_encoder.int8.onnx",
+            vector_estimator=d + "vector_estimator.int8.onnx", vocoder=d + "vocoder.int8.onnx", tts_json=d + "tts.json",
+            unicode_indexer=d + "unicode_indexer.bin", voice_style=d + "voice.bin")}
+    else:
+        kw = {"vits": so.OfflineTtsVitsModelConfig(model=d + "it_IT-dii-high.onnx", tokens=d + "tokens.txt", data_dir=d + "espeak-ng-data")}
+    return so.OfflineTts(so.OfflineTtsConfig(model=so.OfflineTtsModelConfig(num_threads=threads, **kw))), sid, speed
+
+
+class Synth:
+    def __init__(self, voice, data_dir, threads, speed):
+        self.voice = voice
+        self.tts, self.sid, base = load(voice, data_dir, threads)
+        self.speed = base * speed
+        self.lock = asyncio.Lock()                               # una frase alla volta: usa già tutti i core
+
+    def _say(self, text):
+        g = so.GenerationConfig()
+        g.sid, g.speed, g.num_steps = self.sid, self.speed, 8
+        if VOICES[self.voice][0] == SUPERTONIC:
+            g.extra = {"lang": "it"}
+        a = self.tts.generate(spoken(text), g)
+        return (np.clip(np.array(a.samples, dtype=np.float32), -1, 1) * 32767).astype("<i2").tobytes(), a.sample_rate
+
+    async def say(self, text):
+        async with self.lock:
+            return await asyncio.to_thread(self._say, text)
+
+
+class Handler(AsyncEventHandler):
+    def __init__(self, synth, *a, **k):
+        super().__init__(*a, **k)
+        self.synth = synth
+
+    async def handle_event(self, ev: Event) -> bool:
+        if Describe.is_type(ev.type):
+            by = Attribution(name="k2-fsa", url="https://github.com/k2-fsa/sherpa-onnx")
+            v = TtsVoice(name=self.synth.voice, attribution=by, installed=True, description=self.synth.voice, version=None, languages=["it"])
+            await self.write_event(Info(tts=[TtsProgram(name="echo-bridge-tts", attribution=by, installed=True,
+                                                        description="Voci sherpa-onnx", version=None, voices=[v])]).event())
+        elif Synthesize.is_type(ev.type):
+            text = Synthesize.from_event(ev).text
+            try:
+                pcm, rate = await self.synth.say(text) if re.search(r"\w", text) else (b"", 24000)
+            except Exception as e:                               # noqa: BLE001
+                log.exception("sintesi non riuscita")
+                await self.write_event(Error(text=str(e)).event())
+                return True
+            await self.write_event(AudioStart(rate=rate, width=2, channels=1).event())
+            for i in range(0, len(pcm), 8192):
+                await self.write_event(AudioChunk(rate=rate, width=2, channels=1, audio=pcm[i:i + 8192]).event())
+            await self.write_event(AudioStop().event())
+        return True
+
+
+async def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--voice", choices=sorted(VOICES), required=True)
+    p.add_argument("--uri", default="tcp://127.0.0.1:10200")
+    p.add_argument("--data-dir", required=True)
+    p.add_argument("--threads", type=int, default=4)
+    p.add_argument("--speed", type=float, default=1.0)
+    a = p.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    synth = Synth(a.voice, a.data_dir, a.threads, a.speed)
+    await synth.say("Pronto.")                                   # la prima frase vera parte subito
+    log.info("voce %s pronta su %s", a.voice, a.uri)
+    await AsyncServer.from_uri(a.uri).run(functools.partial(Handler, synth))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

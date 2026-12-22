@@ -126,7 +126,7 @@ attivi vengono riavviati da soli.
 ```bash
 bash install.sh
 # Opzioni: WHISPER_MODEL=medium-int8 bash install.sh   (Whisper al posto di Parakeet: più lento)
-#          PIPER_VOICE=it_IT-riccardo-x_low bash install.sh (voce maschile)
+#          VOICE=kokoro-sara bash install.sh               (voce più naturale, vedi sotto)
 ```
 
 Lo script:
@@ -141,6 +141,7 @@ Lo script:
 | `wyoming-faster-whisper` 3.9.1 | server STT: fa girare Parakeet (predefinito) o Whisper |
 | `sherpa-onnx` 1.13.8 | motore di Parakeet v3 |
 | `wyoming-piper` 2.5.4 | server TTS (Piper) |
+| `num2words` 0.5.14 | numeri in parole per le altre voci |
 | `webrtcvad-wheels` 2.0.14 | rileva quando hai smesso di parlare |
 | `httpx` 0.28.1 | chiamate in streaming all'agente |
 | `numpy` 2.5.5 | riconoscimento del sussurro e attenuazione dell'audio |
@@ -148,6 +149,18 @@ Lo script:
 | `aioesphomeapi` 46.25.0 | protocollo ESPHome: la libreria di Home Assistant, la stessa versione dei test di hassmic |
 | `aiosendspin[server]` 10.2.1 | server di musica Sendspin (la libreria di Music Assistant) |
 | `mcp` 2.3.0, `uvicorn`, `starlette` | server HTTP del bridge: audio per l'Echo e strumenti MCP per l'agente |
+
+**Voci.** `VOICE=<nome> bash install.sh` cambia voce e la ricorda per gli aggiornamenti; `VOICE_SPEED=1.1` la velocizza.
+
+| `VOICE` | Motore | Sintesi per frase, 4 core | Modello su disco |
+|---|---|---|---|
+| `it_IT-paola-medium` (predefinita) | Piper | circa 0,2 s | 79 MB |
+| `dii` | Piper | circa 0,2 s | 79 MB |
+| `kokoro-sara` | Kokoro | 1–3 s | 384 MB |
+| `supertonic-f1` … `supertonic-f5` | Supertonic 3 | 1–2 s | 139 MB |
+
+Sono femminili e italiane. La voce originale di Alexa non è disponibile fuori dal cloud di Amazon. Le ultime tre righe usano
+[`echobridge/tts_server.py`](echobridge/tts_server.py), che prima della sintesi scrive in parole numeri, ore e simboli.
 
 ### A4. Collega l'agente
 

@@ -58,6 +58,9 @@ jobs:
           bash -n install.sh tests/run_test.sh tests/ci.sh
           set -a; . ./echo-bridge.env; set +a; .venv/bin/python -c "import echobridge.server, echobridge.esphome_echo, echobridge.wyoming_echo"
 
+      - name: Numeri in parole per le voci
+        run: .venv/bin/python tests/spoken_test.py
+
       - name: Test end-to-end (modalità Wyoming)
         run: bash tests/ci.sh "$PWD/hassmic-host" "$PWD/.venv"
 
