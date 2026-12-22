@@ -125,7 +125,7 @@ attivi vengono riavviati da soli.
 
 ```bash
 bash install.sh
-# Opzioni: WHISPER_MODEL=medium-int8 bash install.sh   (Whisper al posto di Parakeet: più lento)
+# Opzioni: STT=turbo bash install.sh                       (riconoscimento più preciso ma più lento, vedi "Se capisce male")
 #          VOICE=serena bash install.sh                    (voce più naturale, vedi sotto)
 ```
 
@@ -542,11 +542,40 @@ Perché passare dal bridge e non dare l'URL all'Echo direttamente:
 | L'agente non vede gli strumenti | indirizzo `http://<ip-echo-bridge>:8124/mcp` nel client MCP dell'agente, e `API_TOKEN` se impostato |
 | Si accende ma `non hai detto niente` | Volume della voce o `VAD_MODE=1`; aumenta `NO_SPEECH_S` |
 | Taglia la frase a metà | Aumenta `SILENCE_MS` (1000–1200) |
-| Trascrizioni sbagliate | metti `SAVE_AUDIO=20`, riavvia `echo-bridge` e ascolta i WAV in `/var/lib/echo-bridge/state/audio`: se la voce è chiara sbaglia il modello (prova `WHISPER_MODEL=medium-int8 bash install.sh`), se è lontana, tagliata o coperta è l'audio. Poi rimetti `SAVE_AUDIO=0` |
+| Trascrizioni sbagliate, inizio della frase tagliato, "avanti" ignorato | vedi [Se capisce male](#se-capisce-male) |
 | Risposta lenta | `journalctl -u echo-bridge`: guarda dopo quanto arriva `risposta:`. Di solito è l'agente, quindi disattiva il "thinking" |
 | Errore STT o TTS | `journalctl -u wyoming-whisper -u wyoming-piper` |
 | Log dell'Echo | `adb shell cat /data/local/hassmic/boot.log` (USB, oppure `scripts/adb-wifi.sh <ip-echo>`) |
 | Tornare ad Alexa originale | Vedi [Tornare ad Alexa originale](#tornare-ad-alexa-originale) |
+
+### Se capisce male
+
+1. **Manda la frase intera.** Pagina impostazioni dell'Echo (`http://<ip-echo>:28931/`), **Voice › Requests › Wake word in
+   the request**: accendilo. Di fabbrica l'Echo taglia via "Alexa" indovinando dove finisce, e secondo la sua
+   documentazione ci prende circa 3 volte su 4: altrimenti si perde l'inizio del comando. Anche i comandi di una parola
+   ("avanti") si perdono meno. Il bridge toglie "Alexa" dal testo prima di mandarlo all'agente, e se dopo "Alexa" fai
+   una pausa continua ad ascoltare (solo in modalità ESPHome).
+2. **Suono di attivazione:** **Voice › Wake sound** su **Automatic**, così non copre le prime sillabe. **Noise reduction**
+   lasciala spenta.
+3. **Motore:** `STT=turbo bash install.sh` passa a Whisper large-v3-turbo. La scelta resta per gli aggiornamenti; si
+   torna indietro con `STT=parakeet`. In `WYO_WHISPER_INITIAL_PROMPT` metti le parole che usi spesso.
+
+Prove su comandi di casa, voci sintetiche in una stanza simulata, 4 core (Parakeet 60 frasi, turbo 20):
+
+| | `parakeet` | `turbo` |
+|---|---|---|
+| Frasi giuste, stanza quieta | 85% | 90% |
+| Frasi giuste, inizio tagliato di 0,12 s | 32% | 60% |
+| Frasi giuste, TV accesa | 38% | 80% |
+| Tempo per frase | 0,25 s | 3,1 s |
+| RAM | circa 1,3 GB | circa 2 GB |
+
+Con una GPU NVIDIA turbo è molto più veloce: si può far girare `wyoming-faster-whisper` su quella macchina e puntarci
+`STT_URI`.
+
+4. **Ascolta cosa arriva:** metti `SAVE_AUDIO=20`, riavvia `echo-bridge` e ascolta i WAV in
+   `/var/lib/echo-bridge/state/audio`. Se la voce è chiara sbaglia il motore; se è bassa alza **Voice › Microphone › Mic
+   level**; se è ovattata o disturbata controlla i microfoni. Poi rimetti `SAVE_AUDIO=0`.
 
 ---
 

@@ -333,17 +333,20 @@ class EsphomeEcho:
             self._send(Ev.VOICE_ASSISTANT_RUN_START, {"url": self.url(stream.path)})
             self._send(Ev.VOICE_ASSISTANT_STT_START)
             listener.on_speech = lambda: self._send(Ev.VOICE_ASSISTANT_STT_VAD_START)
-            text, deadline = None, time.monotonic() + c.FOLLOWUP_WAIT_S
+            deadline = time.monotonic() + (c.FOLLOWUP_WAIT_S if answer else c.NO_SPEECH_S)
             while True:
+                text = None                                       # non quello, vuoto, del giro prima
                 pcm, tonal = await listener.result()
-                if not answer or pcm is None or listener.ended:
+                # Si trascrive prima di chiudere il microfono dopo una domanda (un rumore o la coda della voce dell'Echo
+                # non devono chiudere l'ascolto) e se hai detto poco: con "Wake word in the request" può essere solo
+                # "Alexa", e il comando arriva dopo una pausa.
+                if pcm is None or listener.ended or not (answer or listener.voiced_s < 1.2):
                     break
-                # risposta a una domanda: un rumore o la coda della voce dell'Echo non devono chiudere l'ascolto
                 text = speech.strip_wake_word(await speech.transcribe(pcm))
                 left = deadline - time.monotonic()
                 if text or left <= 0:
                     break
-                log.info("%s: solo rumore, continuo ad ascoltare la risposta", self.name)
+                log.info("%s: solo rumore o \"Alexa\", continuo ad ascoltare", self.name)
                 listener.no_speech_s = max(left, 4)          # in tutto resta sotto i 30 s di hassmic
             self.listener = None
             self._send(Ev.VOICE_ASSISTANT_STT_VAD_END)                # microfono spento, anello "penso"

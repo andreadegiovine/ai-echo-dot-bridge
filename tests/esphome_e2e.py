@@ -241,7 +241,7 @@ async def phase_a2():
         check(await wait_for(lambda: "collegato a \"Echo Dot\"" in read(s.bridge_log)), "collegato")
         s.wake()
         check(await wait_for(lambda: "fine risposta (3 frasi, riascolta)" in read(s.bridge_log), 25), "domanda seguita da un'altra frase: riascolta")
-        check(await wait_for(lambda: "solo rumore, continuo ad ascoltare" in read(s.bridge_log), 25), "un rumore non chiude l'ascolto")
+        check(await wait_for(lambda: "continuo ad ascoltare" in read(s.bridge_log), 25), "un rumore non chiude l'ascolto")
         check(await wait_for(lambda: "fine risposta (1 frasi)" in read(s.bridge_log), 25), "la risposta vera arriva all'agente")
         check(read(s.bridge_log).count(": richiesta (") == 2, "tutto nella stessa richiesta di seguito")
     finally:

@@ -1,20 +1,22 @@
 #!/bin/bash
 # Installa echo-bridge + faster-whisper + Piper in un container Debian 13. Da eseguire come root nel container,
 # dalla cartella del repository https://github.com/andreadegiovine/ai-echo-dot-bridge:  bash install.sh
-# Variabili opzionali: WHISPER_MODEL (es. medium-int8: usa Whisper al posto di Parakeet), THREADS (default nproc),
+# Variabili opzionali: STT (parakeet, turbo, oppure un modello faster-whisper; resta salvata in echo-bridge.env come STT_MODEL),
+# THREADS (default nproc),
 # VOICE: serena, kokoro-sara, supertonic-f1 … supertonic-f5, dii, oppure una voce Piper (default it_IT-paola-medium); VOICE_SPEED (es. 1.1).
 # VOICE e VOICE_SPEED restano salvate in echo-bridge.env (TTS_VOICE, TTS_SPEED) per gli aggiornamenti.
 set -euo pipefail
 cd "$(dirname "$0")"
-WHISPER_MODEL=${WHISPER_MODEL:-}
-if [ -n "$WHISPER_MODEL" ]; then
-  STT_ARGS="--stt-library faster-whisper --model $WHISPER_MODEL --beam-size 5"
-else
-  STT_ARGS="--stt-library sherpa --model sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
-fi
 VOICE=${VOICE:-${PIPER_VOICE:-}}
 ENV_FILE=/etc/echo-bridge/echo-bridge.env
 saved() { [ ! -f $ENV_FILE ] || sed -n "s/^$1=//p" $ENV_FILE | tail -1 | tr -d "\"' \r"; }
+STT=${STT:-${WHISPER_MODEL:-$(saved STT_MODEL)}}; STT=${STT:-parakeet}
+[[ $STT =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "STT=$STT non valido"; exit 1; }
+case $STT in
+  parakeet) STT_ARGS="--stt-library sherpa --model sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" ;;
+  turbo)    STT_ARGS="--stt-library faster-whisper --model deepdml/faster-whisper-large-v3-turbo-ct2 --compute-type int8 --beam-size 5" ;;
+  *)        STT_ARGS="--stt-library faster-whisper --model $STT --beam-size 5" ;;
+esac
 VOICE=${VOICE:-$(saved TTS_VOICE)}; VOICE=${VOICE:-it_IT-paola-medium}
 VOICE_SPEED=${VOICE_SPEED:-$(saved TTS_SPEED)}; VOICE_SPEED=${VOICE_SPEED:-1.0}
 [[ $VOICE =~ ^(serena|kokoro-sara|supertonic-f[1-5]|dii|[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z_]+)$ ]] || { echo "VOICE=$VOICE non esiste"; exit 1; }
@@ -42,7 +44,7 @@ chown -R echobridge:echobridge $APP /var/lib/echo-bridge
 chgrp echobridge /etc/echo-bridge/echo-bridge.env
 
 echo "==> Servizi systemd"
-for kv in "TTS_VOICE=$VOICE" "TTS_SPEED=$VOICE_SPEED"; do
+for kv in "TTS_VOICE=$VOICE" "TTS_SPEED=$VOICE_SPEED" "STT_MODEL=$STT"; do
   if grep -q "^${kv%%=*}=" $ENV_FILE; then sed -i "s|^${kv%%=*}=.*|$kv|" $ENV_FILE; else echo "$kv" >> $ENV_FILE; fi
 done
 case $VOICE in
@@ -59,6 +61,7 @@ Wants=network-online.target
 
 [Service]
 User=echobridge
+EnvironmentFile=/etc/echo-bridge/echo-bridge.env
 ExecStart=$APP/venv/bin/python -m wyoming_faster_whisper --uri tcp://127.0.0.1:10300 \\
   $STT_ARGS --language it \\
   --cpu-threads $THREADS --data-dir /var/lib/echo-bridge/whisper

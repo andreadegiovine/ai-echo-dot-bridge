@@ -53,7 +53,8 @@ def expects_answer(reply: str) -> bool:
 
 
 def strip_wake_word(text):
-    return re.sub(r"^\W*alexa\W*", "", text, flags=re.I).strip()
+    """"Alexa" all'inizio, anche come lo scrive a volte il riconoscimento vocale: "Alessa", "Alex"."""
+    return re.sub(r"^\W*(?:alexa|alexia|alessa|alessia|alex)\b\W*", "", text, flags=re.I).strip()
 
 
 def is_voiced(frame: bytes) -> bool:
@@ -86,6 +87,7 @@ class Listener:
 
     def __init__(self, no_speech_s=None):
         self.no_speech_s = c.NO_SPEECH_S if no_speech_s is None else no_speech_s
+        self.voiced_s = 0.0                                      # quanto parlato c'era nell'ultimo result()
         self.ended = False                                       # l'Echo ha chiuso il microfono
         self.vad = webrtcvad.Vad(c.VAD_MODE)
         self.q = asyncio.Queue()
@@ -101,6 +103,7 @@ class Listener:
         audio, pending = bytearray(), b""
         voiced_run, speech, silence_ms = 0, False, 0
         speech_frames = tonal_frames = 0
+        self.voiced_s = 0.0
         start = time.monotonic()
 
         def done():
@@ -122,6 +125,7 @@ class Listener:
             while len(pending) >= FRAME:
                 frame, pending = pending[:FRAME], pending[FRAME:]
                 if self.vad.is_speech(frame, RATE):
+                    self.voiced_s += 0.03
                     if c.WHISPER_DETECT:
                         speech_frames += 1
                         tonal_frames += is_voiced(frame)
