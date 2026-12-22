@@ -12,6 +12,7 @@ Per l'installazione e il funzionamento generale vedi il [README](README.md).
 - [Promemoria: `/api/reminders`](#promemoria)
 - [Notifiche (anello giallo): `/api/notify`](#notifiche)
 - [Musica: `/api/music`](#musica)
+- [Volume: `/api/volume`](#volume)
 - [Modalità notte: `/api/night`](#modalità-notte)
 - [Strumenti MCP: `POST /mcp`](#strumenti-mcp)
 - [Audio per l'Echo: `GET /audio/…`](#audio-per-lecho)
@@ -575,6 +576,32 @@ async def musica(comando: str, echo: str = "") -> str:              # pause, res
 
 ---
 
+## Volume
+
+**Descrizione.** Legge o cambia il volume dell'Echo, da 0 a 100.
+
+**Endpoint.** `GET /api/volume` lo legge, `POST /api/volume` lo cambia.
+
+| Campo | Significato |
+|---|---|
+| `level` | il volume da impostare, 0-100 |
+| `step` | in alternativa: di quanto alzarlo, o abbassarlo se negativo |
+| `echo` | quale Echo, o `"all"` |
+
+**Risposta.** `{"echo": "…", "volume": 40}`; `null` se l'Echo non l'ha ancora comunicato.
+
+```python
+await bridge("/api/volume", {"level": 40})
+await bridge("/api/volume", {"step": -10})
+```
+
+**Note sull'interazione**
+
+- È lo stesso volume dei tasti dell'Echo, quindi segue anche le modifiche fatte a mano.
+- Con [`NIGHT_VOLUME`](#modalità-notte) impostato, la modalità notte lo cambia da sola.
+
+---
+
 ## Modalità notte
 
 **Descrizione.** Come la modalità notte di Alexa: in una fascia oraria l'Echo è in "non disturbare" (niente annunci,
@@ -624,7 +651,7 @@ Tutti accettano `echo`, con le stesse regole delle richieste REST, compreso `"al
 | `notify`, `read_notifications` | `text`, `source`, `clear` | [`/api/notify`](#notifiche) |
 | `media` | `url`, `title`, `headers`, `seek`, `live`, oppure `command` (`pause`, `resume`, `stop`, `status`, `mute`, `unmute`, `volume_up`, `volume_down`) | [`/api/music`](#musica) |
 | `music_sleep` | `minutes`, `fade` | [`/api/music`](#musica) con `sleep` |
-| `set_volume` | `level` (0-100) | |
+| `set_volume` | `level` (0-100) | [`/api/volume`](#volume) |
 | `night_mode` | `mode` (`on`, `off`, `auto`, `status`) | [`/api/night`](#modalità-notte) |
 | `set_entity` | `entity`, `value`, `brightness`, `rgb`, `effect` | impostazioni dell'Echo: non disturbare, suoni, luce dell'anello, equalizzatore, wake word, aggiornamento (`value: install`)… |
 | `run_action` | `action`, `data` | azioni dell'Echo, per esempio `drop_in` con `{"target": "Echo Cucina"}` |

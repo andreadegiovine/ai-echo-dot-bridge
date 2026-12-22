@@ -120,6 +120,31 @@ def op_music(hub, b):
     return _one_or_all(hub, b.get("echo"), run)
 
 
+def op_volume(hub, b):
+    """{} legge; {"level": 0-100} imposta; {"step": ±N} alza o abbassa."""
+    level = None if b.get("level") in (None, "") else float(b["level"])
+    step = None if b.get("step") in (None, "") else float(b["step"])
+    if level is not None and step is not None:
+        raise ValueError("level oppure step, non tutti e due")
+    if level is not None and not 0 <= level <= 100:
+        raise ValueError("level va da 0 a 100")
+    if step is not None and not -100 <= step <= 100:
+        raise ValueError("step va da -100 a 100")
+
+    def run(e):
+        if not e.connected:
+            raise ValueError(f"{e.name} non è collegato")
+        now = e.volume()
+        if level is None and step is None:
+            return {"volume": None if now is None else round(now * 100)}
+        if step is not None and now is None:
+            raise ValueError(f"volume di {e.name} non ancora noto")
+        new = level if step is None else max(0, min(100, now * 100 + step))
+        e.set_volume(new / 100)
+        return {"volume": round(new)}
+    return _one_or_all(hub, b.get("echo"), run)
+
+
 def op_night(hub, b):
     action = b.get("action", "status")
 
@@ -305,6 +330,7 @@ def build(hub: Hub):
     rest("/api/reminders", op_reminders)
     rest("/api/notify", op_notify)
     rest("/api/music", op_music, default_get="status")
+    rest("/api/volume", op_volume)
     rest("/api/night", op_night, default_get="status")
 
     app = mcp.streamable_http_app(

@@ -571,7 +571,12 @@ async def phase_g():
         api("/api/reminders", {"action": "cancel", "all": True})
 
         # sleep della musica (dal media player: SENDSPIN=0 qui)
-        await mcp_call(s.http_port, "set_volume", {"level": 60}); await asyncio.sleep(0.5)
+        check(api("/api/volume", {"level": 50})["volume"] == 50 and await wait_for(lambda: api("/api/volume")["volume"] == 50, 5),
+              "REST volume: impostato e letto")
+        check(api("/api/volume", {"step": 10})["volume"] == 60 and await wait_for(lambda: api("/api/volume")["volume"] == 60, 5),
+              "REST volume: alzato di 10")
+        r = api("/api/volume", {"level": 150})
+        check("0 a 100" in r.get("error", ""), f"REST volume: 150 rifiutato: {r}")
         api("/api/music", {"url": "http://127.0.0.1:18330/song.webm", "title": "Ninna nanna"})
         await asyncio.sleep(2)
         r = await mcp_call(s.http_port, "music_sleep", {"minutes": 0.1, "fade": 3})
