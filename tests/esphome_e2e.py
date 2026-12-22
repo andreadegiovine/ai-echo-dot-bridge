@@ -78,8 +78,8 @@ class Setup:
         self.procs["echo"] = subprocess.Popen([HOST_BIN, "-P", "esphome", "-p", str(self.port), "-n", name, "-W", "0", "-b", self.keys, *extra],
                                               env={**self.echo_env, **(env or {})}, stderr=open(self.echo_log, "a"))
 
-    def start_fakes(self, slow=0):
-        self.procs["fakes"] = subprocess.Popen([sys.executable, os.path.join(HERE, "fakes.py"), self.fakes_log, str(slow), "followup"],
+    def start_fakes(self, slow=0, **env):
+        self.procs["fakes"] = subprocess.Popen([sys.executable, os.path.join(HERE, "fakes.py"), self.fakes_log, str(slow), "followup"], env={**os.environ, **env},
                                                stderr=subprocess.DEVNULL)
 
     def start_bridge(self, hosts=None, **extra):
@@ -219,6 +219,35 @@ async def phase_a():
             print("--- bridge.log ---\n" + read(s.bridge_log)[-3000:])
             print("--- echo.log ---\n" + read(s.echo_log)[-3000:])
         shutil.rmtree(s.dir, ignore_errors=True)
+
+
+def check_expects_answer():
+    print("== quando la risposta aspetta una replica")
+    sys.path.insert(0, ROOT)
+    from echobridge.speech import expects_answer
+    for text, want in [("Ti serve altro?", True), ('Vuoi dire "cucina?"', True), ("Quale luce (sala o cucina?)", True),
+                       ("Vuoi che la spenga? Posso anche abbassarla.", True), ("Dimmi quale stanza preferisci.", True),
+                       ("Ci sono due luci. Fammi sapere quale accendere.", True), ("Ho acceso la luce.", False), ("", False),
+                       ("Fatto. Fammi sapere se ti serve altro.", False), ("Fatto, dimmi pure.", False),
+                       ("Sai perché? Il cielo è azzurro. La luce blu si diffonde di più. Al tramonto è rosso.", False)]:
+        check(expects_answer(text) == want, f"{'riascolta' if want else 'non riascolta'}: {text!r}")
+
+
+async def phase_a2():
+    print("== A2. domanda non in fondo e rumore prima della risposta: l'Echo continua ad ascoltare")
+    s = Setup(16975, 18128, whisper_model=False)
+    try:
+        s.start_fakes(FAKE_NOISE="1"); s.start_echo(); await asyncio.sleep(1.5); s.start_bridge()
+        check(await wait_for(lambda: "collegato a \"Echo Dot\"" in read(s.bridge_log)), "collegato")
+        s.wake()
+        check(await wait_for(lambda: "fine risposta (3 frasi, riascolta)" in read(s.bridge_log), 25), "domanda seguita da un'altra frase: riascolta")
+        check(await wait_for(lambda: "solo rumore, continuo ad ascoltare" in read(s.bridge_log), 25), "un rumore non chiude l'ascolto")
+        check(await wait_for(lambda: "fine risposta (1 frasi)" in read(s.bridge_log), 25), "la risposta vera arriva all'agente")
+        check(read(s.bridge_log).count(": richiesta (") == 2, "tutto nella stessa richiesta di seguito")
+    finally:
+        s.close()
+        if FAILED:
+            print("--- bridge.log ---\n" + read(s.bridge_log)[-3000:])
 
 
 async def phase_b(a_peak):
@@ -579,7 +608,9 @@ async def main():
         await globals()["phase_" + os.environ["ONLY"]]()
         print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
         sys.exit(1 if FAILED else 0)
+    check_expects_answer()
     a_peak = await phase_a()
+    await phase_a2()
     await phase_b(a_peak)
     await phase_c()
     await phase_d()

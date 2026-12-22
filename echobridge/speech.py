@@ -34,6 +34,24 @@ def clean_for_speech(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+# "Dimmi quale preferisci.": chiede una risposta senza punto di domanda. Non "Fammi sapere se ti serve altro."
+ASKS = re.compile(r"(?:ok|va bene|certo|allora|per favore)?[\s,]*(?:dimmi|indicami|specificami|precisami|confermami|scegli|ripeti|ripetimi|"
+                  r"fammi sapere)\b(?!.*\b(?:altro|bisogno|serve|servisse|pure)\b)", re.I)
+
+
+def expects_answer(reply: str) -> bool:
+    """La risposta aspetta una replica? Una domanda alla fine, anche seguita da virgolette, parentesi o da una o due
+    frasi brevi ("Vuoi che la spenga? Posso anche abbassarla."), oppure un invito a rispondere ("Dimmi quale.")."""
+    reply = reply.strip()
+    q = reply.rfind("?")
+    if q >= 0:
+        tail = [s for s in re.split(r"(?<=[.!…])\s+", reply[q + 1:].strip()) if re.search(r"\w", s)]
+        if len(tail) <= 2 and sum(map(len, tail)) <= 120:
+            return True
+    last = [s for s in re.split(r"(?<=[.!?…])\s+", reply) if re.search(r"\w", s)][-1:]
+    return bool(last and ASKS.match(last[0]))
+
+
 def strip_wake_word(text):
     return re.sub(r"^\W*alexa\W*", "", text, flags=re.I).strip()
 
@@ -66,7 +84,9 @@ class Listener:
     """Ascolta il microfono finché hai finito di parlare. feed() con i blocchi audio, end() se l'Echo dice che hai
     finito (fine richiesta sentita sull'Echo), poi await result() -> (pcm o None, quota di parlato con tono)."""
 
-    def __init__(self):
+    def __init__(self, no_speech_s=None):
+        self.no_speech_s = c.NO_SPEECH_S if no_speech_s is None else no_speech_s
+        self.ended = False                                       # l'Echo ha chiuso il microfono
         self.vad = webrtcvad.Vad(c.VAD_MODE)
         self.q = asyncio.Queue()
         self.on_speech = None                                    # callback al primo parlato (STT_VAD_START)
@@ -87,7 +107,7 @@ class Listener:
             return (bytes(audio) if speech else None), (tonal_frames / speech_frames if speech_frames else 1.0)
 
         while True:
-            left = (c.NO_SPEECH_S if not speech else c.MAX_REQUEST_S) - (time.monotonic() - start)
+            left = (self.no_speech_s if not speech else c.MAX_REQUEST_S) - (time.monotonic() - start)
             if left <= 0:
                 return done()
             try:
@@ -95,6 +115,7 @@ class Listener:
             except asyncio.TimeoutError:
                 continue
             if data is END_OF_STREAM:
+                self.ended = True
                 return done()
             audio += data
             pending += data
@@ -107,7 +128,7 @@ class Listener:
                     voiced_run += 1
                     silence_ms = 0
                     if voiced_run >= 5 and not speech:              # 150 ms di voce: stai parlando
-                        speech = True
+                        speech, start = True, time.monotonic()  # MAX_REQUEST_S vale da quando cominci
                         if self.on_speech:
                             self.on_speech()
                 else:

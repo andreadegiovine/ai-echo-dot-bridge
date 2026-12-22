@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Server finti per il test: STT (Wyoming), TTS (Wyoming), agente (OpenAI SSE). Registra cosa riceve in fakes.log."""
-import asyncio, json, sys
+import asyncio, json, os, sys
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.server import AsyncEventHandler, AsyncServer
@@ -10,6 +10,8 @@ LOG = open(sys.argv[1], "a", buffering=1)
 SLOW = float(sys.argv[2]) if len(sys.argv) > 2 else 0.0      # secondi prima della prima parola dell'agente
 MODE = sys.argv[3] if len(sys.argv) > 3 else ""             # "followup": solo la prima risposta finisce con una domanda
 CALLS = [0]
+NOISE = os.environ.get("FAKE_NOISE") == "1"                 # la seconda trascrizione è vuota (rumore), la domanda non è in fondo
+HEARD = [0]
 
 
 class Stt(AsyncEventHandler):
@@ -21,7 +23,8 @@ class Stt(AsyncEventHandler):
             LOG.write(f"stt: transcribe lang={Transcribe.from_event(ev).language}\n")
         elif AudioStop.is_type(ev.type):
             LOG.write(f"stt: {self.n} bytes ({self.n / 32000:.2f} s)\n")
-            await self.write_event(Transcript(text="Alexa, che tempo fa domani?").event())
+            HEARD[0] += 1
+            await self.write_event(Transcript(text="" if NOISE and HEARD[0] == 2 else "Alexa, che tempo fa domani?").event())
             return False
         return True
 
@@ -50,6 +53,8 @@ async def llm(reader, writer):
     await asyncio.sleep(SLOW)
     CALLS[0] += 1
     pieces = ["<think>devo usare lo strumento meteo</think>", "Domani a Roma ", "**sole** e 22 gradi. ", "Ti serve", " altro?"]
+    if NOISE:
+        pieces += [" Posso anche ", "avvisarti."]
     if MODE == "followup" and CALLS[0] > 1:
         pieces = ["Va bene, ", "a dopo."]
     for piece in pieces:

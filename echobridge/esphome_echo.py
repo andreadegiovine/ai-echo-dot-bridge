@@ -278,11 +278,14 @@ class EsphomeEcho:
             self.run_task.cancel()
         self.url_music.on_run_start()
         self._abort = False
-        self.listener = speech.Listener()
+        fu = self.followup
+        # hassmic manda la wake word anche quando riapre l'ascolto da solo: conta solo la domanda appena fatta
+        answer = bool(fu) and time.monotonic() - fu[2] < 90
+        self.listener = speech.Listener(c.FOLLOWUP_WAIT_S if answer else None)
         self.last_active = time.monotonic()
         self.hub.last_echo = self
         log.info("%s: richiesta (%s)", self.name, wake_word_phrase or "tasto o domanda di seguito")
-        self.run_task = asyncio.get_running_loop().create_task(self._run(self.listener))
+        self.run_task = asyncio.get_running_loop().create_task(self._run(self.listener, answer))
         self.run_task.add_done_callback(self._run_done)
         return 0
 
@@ -321,7 +324,7 @@ class EsphomeEcho:
             return tonal < c.WHISPER_RATIO, f"parlato con tono {tonal:.0%}"
         return False, ""
 
-    async def _run(self, listener):
+    async def _run(self, listener, answer=False):
         stream = None
         try:
             wh = self.by_id.get("last_request_whispered")
@@ -330,7 +333,18 @@ class EsphomeEcho:
             self._send(Ev.VOICE_ASSISTANT_RUN_START, {"url": self.url(stream.path)})
             self._send(Ev.VOICE_ASSISTANT_STT_START)
             listener.on_speech = lambda: self._send(Ev.VOICE_ASSISTANT_STT_VAD_START)
-            pcm, tonal = await listener.result()
+            text, deadline = None, time.monotonic() + c.FOLLOWUP_WAIT_S
+            while True:
+                pcm, tonal = await listener.result()
+                if not answer or pcm is None or listener.ended:
+                    break
+                # risposta a una domanda: un rumore o la coda della voce dell'Echo non devono chiudere l'ascolto
+                text = speech.strip_wake_word(await speech.transcribe(pcm))
+                left = deadline - time.monotonic()
+                if text or left <= 0:
+                    break
+                log.info("%s: solo rumore, continuo ad ascoltare la risposta", self.name)
+                listener.no_speech_s = max(left, 4)          # in tutto resta sotto i 30 s di hassmic
             self.listener = None
             self._send(Ev.VOICE_ASSISTANT_STT_VAD_END)                # microfono spento, anello "penso"
             if pcm is None:
@@ -338,9 +352,10 @@ class EsphomeEcho:
                 self._send(Ev.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized", "message": "nessun parlato"})
                 self._send(Ev.VOICE_ASSISTANT_RUN_END)
                 return
-            text_task = asyncio.get_running_loop().create_task(speech.transcribe(pcm))
+            text_task = asyncio.get_running_loop().create_task(speech.transcribe(pcm)) if text is None else None
             whispered, why = await self._whispered(tonal, seq_before)
-            text = speech.strip_wake_word(await text_task)
+            if text_task:
+                text = speech.strip_wake_word(await text_task)
             log.info("%s: hai detto: %r%s", self.name, text,
                      f" (sussurrato, {why}: risposta a {c.WHISPER_GAIN_DB:+.0f} dB)" if whispered else "")
             if not text:
@@ -407,7 +422,7 @@ class EsphomeEcho:
         finally:
             ka.cancel()
         reply = " ".join(said)
-        ask_again = bool(c.FOLLOWUP and reply.rstrip().endswith("?"))
+        ask_again = bool(c.FOLLOWUP and speech.expects_answer(reply))
         if ask_again:
             self.followup = (text, reply, time.monotonic())
         self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "1" if ask_again else "0"})

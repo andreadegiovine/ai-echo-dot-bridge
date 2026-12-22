@@ -178,7 +178,8 @@ nano /etc/echo-bridge/echo-bridge.env
   esempio `echo-show-8-5695c4-20261222`: ogni Echo ha la sua conversazione, nuova ogni giorno. L'id è il nome di rete
   dell'Echo (in Wyoming il suo indirizzo), la data segue `TIMEZONE`. Il nome dell'header si cambia con
   `LLM_CHAT_HEADER`, `off` lo toglie.
-- **Unica eccezione, le domande di seguito:** se la risposta finisce con "?" l'Echo riascolta senza "Alexa", e nella
+- **Unica eccezione, le domande di seguito:** se la risposta si chiude con una domanda (anche seguita da una o
+  due frasi brevi, oppure "Dimmi quale…") l'Echo riascolta senza "Alexa" per `FOLLOWUP_WAIT_S` secondi (10), e nella
   richiesta successiva il bridge mette anche la domanda e la risposta di prima, altrimenti un "sì" non avrebbe senso.
   Per non mandarle, per esempio se il server tiene già la conversazione: `FOLLOWUP_CONTEXT=0`. Per non riascoltare affatto: `FOLLOWUP=0`.
 
