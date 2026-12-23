@@ -15,7 +15,7 @@ STT=${STT:-${WHISPER_MODEL:-$(saved STT_MODEL)}}; STT=${STT:-parakeet}
 case $STT in
   parakeet) STT_ARGS="--stt-library sherpa --model sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" ;;
   turbo)    STT_ARGS="--stt-library faster-whisper --model deepdml/faster-whisper-large-v3-turbo-ct2 --compute-type int8 --beam-size 5" ;;
-  *)        STT_ARGS="--stt-library faster-whisper --model $STT --beam-size 5" ;;
+  *)        STT_ARGS="--stt-library faster-whisper --model $STT --compute-type int8 --beam-size 5" ;;
 esac
 VOICE=${VOICE:-$(saved TTS_VOICE)}; VOICE=${VOICE:-it_IT-paola-medium}
 VOICE_SPEED=${VOICE_SPEED:-$(saved TTS_SPEED)}; VOICE_SPEED=${VOICE_SPEED:-1.0}
