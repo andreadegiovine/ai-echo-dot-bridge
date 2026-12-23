@@ -125,7 +125,7 @@ attivi vengono riavviati da soli.
 
 ```bash
 bash install.sh
-# Opzioni: STT=turbo bash install.sh                       (riconoscimento più preciso ma più lento, vedi "Se capisce male")
+# Opzioni: STT=turbo bash install.sh                       (riconoscimento più preciso ma più lento, vedi "Se capisce male"; anche STT=qwen)
 #          VOICE=serena bash install.sh                    (voce più naturale, vedi sotto)
 ```
 
@@ -139,6 +139,7 @@ Lo script:
 |---|---|
 | `wyoming` 1.11.0 | protocollo per parlare con Whisper e Piper (e con l'Echo in modalità Wyoming) |
 | `wyoming-faster-whisper` 3.9.1 | server STT: fa girare Parakeet (predefinito) o Whisper |
+| `transcribe-cpp` 0.6.0 | solo con `STT=qwen`: motore di Qwen3-ASR |
 | `sherpa-onnx` 1.13.8 | motore di Parakeet v3 |
 | `wyoming-piper` 2.5.4 | server TTS (Piper) |
 | `num2words` 0.5.14 | numeri in parole per le altre voci |
@@ -584,6 +585,12 @@ circa 1,7 s, `turbo` 38 in circa 0,7 s. Su un campione di 32: `large-v3` 20, `tu
 
 Con una GPU NVIDIA turbo è molto più veloce: si può far girare `wyoming-faster-whisper` su quella macchina e puntarci
 `STT_URI`.
+
+**Qwen3-ASR 1.7B:** `STT=qwen bash install.sh` ([`stt_qwen.py`](echobridge/stt_qwen.py), su CPU). Scarica 2,2 GB, usa circa 2,6 GB
+di RAM e impiega 1–2,5 s per frase su 4 core AVX2. Il suo punto forte è `STT_VOCABULARY`: luoghi, stanze, artisti e persone
+separati da virgole, per esempio `STT_VOCABULARY="San Giovanni la Punta, Catania, Coldplay"`, poi
+`systemctl restart wyoming-whisper`. Mettici nomi, non frasi. Su 8 registrazioni vere di un Echo Show 8: 5 giuste nella prova di
+confronto e 5 con questo server, contro 4 di turbo e di Parakeet. Sono poche per dire che sia migliore in generale.
 
 4. **Ascolta cosa arriva:** metti `SAVE_AUDIO=20`, riavvia `echo-bridge` e ascolta i WAV in
    `/var/lib/echo-bridge/state/audio`. Se la voce è chiara sbaglia il motore; se è bassa alza **Voice › Microphone › Mic

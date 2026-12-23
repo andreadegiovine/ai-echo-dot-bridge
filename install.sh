@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installa echo-bridge + faster-whisper + Piper in un container Debian 13. Da eseguire come root nel container,
 # dalla cartella del repository https://github.com/andreadegiovine/ai-echo-dot-bridge:  bash install.sh
-# Variabili opzionali: STT (parakeet, turbo, oppure un modello faster-whisper; resta salvata in echo-bridge.env come STT_MODEL),
+# Variabili opzionali: STT (parakeet, turbo, qwen, oppure un modello faster-whisper; resta salvata in echo-bridge.env come STT_MODEL),
 # THREADS (default nproc; resta salvata),
 # VOICE: serena, kokoro-sara, supertonic-f1 … supertonic-f5, dii, oppure una voce Piper (default it_IT-paola-medium); VOICE_SPEED (es. 1.1).
 # VOICE e VOICE_SPEED restano salvate in echo-bridge.env (TTS_VOICE, TTS_SPEED) per gli aggiornamenti.
@@ -13,6 +13,7 @@ saved() { [ ! -f $ENV_FILE ] || sed -n "s/^$1=//p" $ENV_FILE | tail -1 | tr -d "
 STT=${STT:-${WHISPER_MODEL:-$(saved STT_MODEL)}}; STT=${STT:-parakeet}
 [[ $STT =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "STT=$STT non valido"; exit 1; }
 case $STT in
+  qwen)     STT_ARGS="" ;;
   parakeet) STT_ARGS="--stt-library sherpa --model sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" ;;
   turbo)    STT_ARGS="--stt-library faster-whisper --model deepdml/faster-whisper-large-v3-turbo-ct2 --compute-type int8 --beam-size 5" ;;
   *)        STT_ARGS="--stt-library faster-whisper --model $STT --compute-type int8 --beam-size 5" ;;
@@ -37,6 +38,7 @@ mkdir -p $APP /var/lib/echo-bridge/{whisper,piper,voci,state} /etc/echo-bridge
 python3 -m venv $APP/venv
 $APP/venv/bin/pip install --upgrade pip
 $APP/venv/bin/pip install -r requirements.txt
+[ "$STT" != qwen ] || $APP/venv/bin/pip install -r requirements-qwen.txt
 rm -rf $APP/echobridge $APP/echo_bridge.py
 cp -r echobridge $APP/
 install -m 755 selftest.py $APP/
@@ -49,7 +51,9 @@ for kv in "TTS_VOICE=$VOICE" "TTS_SPEED=$VOICE_SPEED" "STT_MODEL=$STT"; do
   if grep -q "^${kv%%=*}=" $ENV_FILE; then sed -i "s|^${kv%%=*}=.*|$kv|" $ENV_FILE; else echo "$kv" >> $ENV_FILE; fi
 done
 [ "$THREADS" = "$(nproc)" ] && sed -i '/^THREADS=/d' $ENV_FILE || { sed -i '/^THREADS=/d' $ENV_FILE; echo "THREADS=$THREADS" >> $ENV_FILE; }
-grep -q '^WYO_WHISPER_INITIAL_PROMPT=' $ENV_FILE || grep '^WYO_WHISPER_INITIAL_PROMPT=' echo-bridge.env >> $ENV_FILE
+for k in WYO_WHISPER_INITIAL_PROMPT STT_VOCABULARY; do grep -q "^$k=" $ENV_FILE || grep "^$k=" echo-bridge.env >> $ENV_FILE; done
+STT_SERVER=stt_server
+[ "$STT" != qwen ] || STT_SERVER=stt_qwen
 case $VOICE in
   serena|kokoro-sara|supertonic-f[1-5]|dii)
     TTS_CMD="echobridge.tts_server --voice $VOICE --speed $VOICE_SPEED --threads $THREADS --data-dir /var/lib/echo-bridge/voci" ;;
@@ -58,7 +62,7 @@ case $VOICE in
 esac
 cat > /etc/systemd/system/wyoming-whisper.service <<EOF
 [Unit]
-Description=Wyoming STT (Parakeet o Whisper)
+Description=Wyoming STT (Parakeet, Whisper o Qwen3-ASR)
 After=network-online.target
 Wants=network-online.target
 
@@ -66,7 +70,7 @@ Wants=network-online.target
 User=echobridge
 EnvironmentFile=/etc/echo-bridge/echo-bridge.env
 WorkingDirectory=$APP
-ExecStart=$APP/venv/bin/python -m echobridge.stt_server --uri tcp://127.0.0.1:10300 \\
+ExecStart=$APP/venv/bin/python -m echobridge.$STT_SERVER --uri tcp://127.0.0.1:10300 \\
   $STT_ARGS --language it \\
   --cpu-threads $THREADS --data-dir /var/lib/echo-bridge/whisper
 Restart=always

@@ -50,7 +50,7 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install -r requirements.txt
+          .venv/bin/pip install -r requirements.txt -r requirements-qwen.txt
 
       - name: Controllo sintassi
         run: |
@@ -62,6 +62,7 @@ jobs:
         run: |
           .venv/bin/python tests/spoken_test.py
           .venv/bin/python tests/stt_window_test.py
+          .venv/bin/python tests/stt_qwen_test.py
           ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/wake_pause_test.py
 
       - name: Test end-to-end (modalità Wyoming)
