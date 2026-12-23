@@ -11,6 +11,7 @@ import wave
 import httpx
 import numpy as np
 import webrtcvad
+from num2words import num2words
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.client import AsyncClient
@@ -19,6 +20,8 @@ from wyoming.tts import Synthesize, SynthesizeVoice
 
 from . import config as c
 from .planner import now_local
+
+log = logging.getLogger("echo-bridge")
 
 RATE, WIDTH, CH = 16000, 2, 1
 FRAME = 480 * WIDTH                                              # 30 ms a 16 kHz per webrtcvad
@@ -171,10 +174,60 @@ def save_audio(pcm: bytes):
         logging.getLogger("echo-bridge").warning("audio della richiesta non salvato: %s", e)
 
 
+def same_words(a: str, b: str) -> bool:
+    """Uguali a parte maiuscole, punteggiatura, spazi e numeri in cifre o in parole."""
+    def key(t):
+        t = re.sub(r"\d{1,12}", lambda m: num2words(int(m.group()), lang="it"), t.lower())
+        return re.sub(r"[\W_]", "", t)
+    return key(a) == key(b)
+
+
+async def hear(pcm: bytes) -> tuple[str, str]:
+    """(cosa hai detto, messaggio per l'agente), senza "Alexa". Con STT2_URI ascoltano due motori insieme: se capiscono
+    cose diverse, il messaggio le contiene tutte e due e sceglie l'agente. Se uno dei due non risponde basta l'altro."""
+    if not c.STT2_URI:
+        text = strip_wake_word(await transcribe(pcm))
+        return text, text
+    second = asyncio.get_running_loop().create_task(_transcribe(c.STT2_URI, pcm))
+    try:
+        try:
+            text, failed = strip_wake_word(await transcribe(pcm)), None
+        except (OSError, RuntimeError) as e:
+            text, failed = "", e
+        try:
+            other = strip_wake_word(await asyncio.wait_for(second, c.LLM_TIMEOUT if failed else c.STT2_WAIT_S))
+        except (OSError, RuntimeError, asyncio.TimeoutError) as e:
+            if failed:
+                raise failed from e
+            log.warning("secondo riconoscimento non disponibile: %s", str(e) or type(e).__name__)
+            return text, text
+    finally:
+        second.cancel()
+    if failed:
+        log.warning("primo riconoscimento non disponibile: %s", failed)
+        return other, other
+    # vuoto per il primo: era rumore (Qwen lo riconosce), e il secondo sul rumore può inventare
+    if not text or not re.search(r"\w", other) or same_words(text, other):
+        return text, text
+    log.info("trascrizioni diverse: %r | %r", text, other)
+    for t in (text, other):                                       # l'Echo deve vedere "stop" per fermare musica e suoneria
+        if is_stop(t):
+            return t, t
+    return text, 'La richiesta è "{}" o "{}"'.format(text.replace('"', "'"), other.replace('"', "'"))
+
+
+def is_stop(text: str) -> bool:
+    return text.strip(" .!?,").lower() in ("stop", "basta")
+
+
 async def transcribe(pcm: bytes) -> str:
     if c.SAVE_AUDIO > 0:
         save_audio(pcm)
-    async with AsyncClient.from_uri(c.STT_URI) as stt:
+    return await _transcribe(c.STT_URI, pcm)
+
+
+async def _transcribe(uri: str, pcm: bytes) -> str:
+    async with AsyncClient.from_uri(uri) as stt:
         await stt.write_event(Transcribe(language=c.STT_LANG).event())
         await stt.write_event(AudioStart(rate=RATE, width=WIDTH, channels=CH).event())
         for i in range(0, len(pcm), 3200):
@@ -184,6 +237,8 @@ async def transcribe(pcm: bytes) -> str:
             ev = await stt.read_event()
             if ev is None:
                 raise ConnectionError("STT ha chiuso la connessione")
+            if Error.is_type(ev.type):
+                raise RuntimeError(f"STT: {Error.from_event(ev).text}")
             if Transcript.is_type(ev.type):
                 return clean_transcript(Transcript.from_event(ev).text)
 

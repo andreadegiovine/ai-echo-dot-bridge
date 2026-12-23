@@ -37,7 +37,7 @@ def words(text: str) -> list[str]:
 
 
 def vocabulary(text: str) -> list[str]:
-    """"Catania, Coldplay" -> lista, con le parole di base e senza doppioni."""
+    """"Verona, Coldplay" -> lista, con le parole di base e senza doppioni."""
     out = []
     for t in [*text.split(","), *BASE]:
         t = t.strip()

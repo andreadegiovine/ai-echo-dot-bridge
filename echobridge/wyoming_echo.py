@@ -87,14 +87,14 @@ class WyomingEcho:
                 await self.send(Error(text="no speech", code="stt-no-text-recognized").event())
                 return
             await self.send(VoiceStopped().event())               # anello: da "ascolto" a "penso"
-            text = speech.strip_wake_word(await speech.transcribe(pcm))
+            text, ask = await speech.hear(pcm)
             log.info("%s: hai detto: %r%s", self.name, text,
                      f" (sussurrato, parlato con tono {tonal:.0%}: risposta a {c.WHISPER_GAIN_DB:+.0f} dB)" if whispered else "")
             if not text:
                 await self.send(Error(text="no text", code="stt-no-text-recognized").event())
                 return
             await self.send(Transcript(text=text).event())
-            await self.reply(text, whispered)
+            await self.reply(ask, whispered)
         except asyncio.CancelledError:
             raise
         except Exception as e:                                    # noqa: BLE001

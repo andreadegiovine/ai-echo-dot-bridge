@@ -2,6 +2,7 @@
 # Installa echo-bridge + faster-whisper + Piper in un container Debian 13. Da eseguire come root nel container,
 # dalla cartella del repository https://github.com/andreadegiovine/ai-echo-dot-bridge:  bash install.sh
 # Variabili opzionali: STT (parakeet, turbo, qwen, oppure un modello faster-whisper; resta salvata in echo-bridge.env come STT_MODEL),
+# STT2: secondo motore insieme al primo (stessi valori, diverso da STT; off lo toglie; resta salvato come STT2_MODEL),
 # THREADS (default nproc; resta salvata),
 # VOICE: serena, kokoro-sara, supertonic-f1 … supertonic-f5, dii, oppure una voce Piper (default it_IT-paola-medium); VOICE_SPEED (es. 1.1).
 # VOICE e VOICE_SPEED restano salvate in echo-bridge.env (TTS_VOICE, TTS_SPEED) per gli aggiornamenti.
@@ -12,12 +13,17 @@ ENV_FILE=/etc/echo-bridge/echo-bridge.env
 saved() { [ ! -f $ENV_FILE ] || sed -n "s/^$1=//p" $ENV_FILE | tail -1 | tr -d "\"' \r"; }
 STT=${STT:-${WHISPER_MODEL:-$(saved STT_MODEL)}}; STT=${STT:-parakeet}
 [[ $STT =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "STT=$STT non valido"; exit 1; }
-case $STT in
-  qwen)     STT_ARGS="" ;;
-  parakeet) STT_ARGS="--stt-library sherpa --model sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" ;;
-  turbo)    STT_ARGS="--stt-library faster-whisper --model deepdml/faster-whisper-large-v3-turbo-ct2 --compute-type int8 --beam-size 5" ;;
-  *)        STT_ARGS="--stt-library faster-whisper --model $STT --compute-type int8 --beam-size 5" ;;
-esac
+STT2=${STT2:-$(saved STT2_MODEL)}; STT2=${STT2:-off}
+[[ $STT2 =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "STT2=$STT2 non valido"; exit 1; }
+[ "$STT2" != "$STT" ] || { echo "STT2 deve essere un motore diverso da STT ($STT), oppure off"; exit 1; }
+stt_cmd() {   # stt_cmd <motore>: modulo e parametri
+  case $1 in
+    qwen)     echo "echobridge.stt_qwen" ;;
+    parakeet) echo "echobridge.stt_server --stt-library sherpa --model sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" ;;
+    turbo)    echo "echobridge.stt_server --stt-library faster-whisper --model deepdml/faster-whisper-large-v3-turbo-ct2 --compute-type int8 --beam-size 5" ;;
+    *)        echo "echobridge.stt_server --stt-library faster-whisper --model $1 --compute-type int8 --beam-size 5" ;;
+  esac
+}
 VOICE=${VOICE:-$(saved TTS_VOICE)}; VOICE=${VOICE:-it_IT-paola-medium}
 VOICE_SPEED=${VOICE_SPEED:-$(saved TTS_SPEED)}; VOICE_SPEED=${VOICE_SPEED:-1.0}
 [[ $VOICE =~ ^(serena|kokoro-sara|supertonic-f[1-5]|dii|[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z_]+)$ ]] || { echo "VOICE=$VOICE non esiste"; exit 1; }
@@ -38,7 +44,7 @@ mkdir -p $APP /var/lib/echo-bridge/{whisper,piper,voci,state} /etc/echo-bridge
 python3 -m venv $APP/venv
 $APP/venv/bin/pip install --upgrade pip
 $APP/venv/bin/pip install -r requirements.txt
-[ "$STT" != qwen ] || $APP/venv/bin/pip install -r requirements-qwen.txt
+[[ "$STT $STT2" != *qwen* ]] || $APP/venv/bin/pip install -r requirements-qwen.txt
 rm -rf $APP/echobridge $APP/echo_bridge.py
 cp -r echobridge $APP/
 install -m 755 selftest.py $APP/
@@ -47,22 +53,21 @@ chown -R echobridge:echobridge $APP /var/lib/echo-bridge
 chgrp echobridge /etc/echo-bridge/echo-bridge.env
 
 echo "==> Servizi systemd"
-for kv in "TTS_VOICE=$VOICE" "TTS_SPEED=$VOICE_SPEED" "STT_MODEL=$STT"; do
+for kv in "TTS_VOICE=$VOICE" "TTS_SPEED=$VOICE_SPEED" "STT_MODEL=$STT" "STT2_MODEL=$STT2" "STT2_URI=$([ $STT2 = off ] || echo tcp://127.0.0.1:10301)"; do
   if grep -q "^${kv%%=*}=" $ENV_FILE; then sed -i "s|^${kv%%=*}=.*|$kv|" $ENV_FILE; else echo "$kv" >> $ENV_FILE; fi
 done
 [ "$THREADS" = "$(nproc)" ] && sed -i '/^THREADS=/d' $ENV_FILE || { sed -i '/^THREADS=/d' $ENV_FILE; echo "THREADS=$THREADS" >> $ENV_FILE; }
 for k in WYO_WHISPER_INITIAL_PROMPT STT_VOCABULARY; do grep -q "^$k=" $ENV_FILE || grep "^$k=" echo-bridge.env >> $ENV_FILE; done
-STT_SERVER=stt_server
-[ "$STT" != qwen ] || STT_SERVER=stt_qwen
 case $VOICE in
   serena|kokoro-sara|supertonic-f[1-5]|dii)
     TTS_CMD="echobridge.tts_server --voice $VOICE --speed $VOICE_SPEED --threads $THREADS --data-dir /var/lib/echo-bridge/voci" ;;
   *)
     TTS_CMD="wyoming_piper --voice $VOICE --length-scale $(awk "BEGIN{print 1/$VOICE_SPEED}") --data-dir /var/lib/echo-bridge/piper" ;;
 esac
-cat > /etc/systemd/system/wyoming-whisper.service <<EOF
+stt_service() {   # stt_service <servizio> <porta> <motore>
+cat > /etc/systemd/system/$1.service <<EOF
 [Unit]
-Description=Wyoming STT (Parakeet, Whisper o Qwen3-ASR)
+Description=Wyoming STT ($3)
 After=network-online.target
 Wants=network-online.target
 
@@ -70,15 +75,24 @@ Wants=network-online.target
 User=echobridge
 EnvironmentFile=/etc/echo-bridge/echo-bridge.env
 WorkingDirectory=$APP
-ExecStart=$APP/venv/bin/python -m echobridge.$STT_SERVER --uri tcp://127.0.0.1:10300 \\
-  $STT_ARGS --language it \\
-  --cpu-threads $THREADS --data-dir /var/lib/echo-bridge/whisper
+ExecStart=$APP/venv/bin/python -m $(stt_cmd $3) --language it \\
+  --uri tcp://127.0.0.1:$2 --cpu-threads $THREADS --data-dir /var/lib/echo-bridge/whisper
 Restart=always
 RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 EOF
+}
+stt_service wyoming-whisper 10300 $STT
+SERVICES="wyoming-whisper wyoming-piper" PORTS="10300 10200"
+if [ $STT2 != off ]; then
+  stt_service wyoming-whisper2 10301 $STT2
+  SERVICES="$SERVICES wyoming-whisper2" PORTS="$PORTS 10301"
+elif [ -f /etc/systemd/system/wyoming-whisper2.service ]; then
+  systemctl disable --now wyoming-whisper2
+  rm /etc/systemd/system/wyoming-whisper2.service
+fi
 
 cat > /etc/systemd/system/wyoming-piper.service <<EOF
 [Unit]
@@ -117,12 +131,12 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable wyoming-whisper wyoming-piper
-systemctl restart wyoming-whisper wyoming-piper          # anche in aggiornamento: nuovi modelli e versioni
+systemctl enable $SERVICES
+systemctl restart $SERVICES          # anche in aggiornamento: nuovi modelli e versioni
 echo "==> Attendo che STT e TTS scarichino i modelli e siano pronti (prima volta: qualche minuto)"
-for port in 10300 10200; do
+for port in $PORTS; do
   for i in $(seq 1 120); do nc -z 127.0.0.1 $port && break; sleep 5; done
-  nc -z 127.0.0.1 $port && echo "    porta $port pronta" || echo "    porta $port NON pronta: journalctl -u wyoming-whisper -u wyoming-piper"
+  nc -z 127.0.0.1 $port && echo "    porta $port pronta" || echo "    porta $port NON pronta: journalctl$(printf " -u %s" $SERVICES)"
 done
 if systemctl is-active --quiet echo-bridge; then systemctl restart echo-bridge; echo "==> echo-bridge riavviato"; fi
 echo

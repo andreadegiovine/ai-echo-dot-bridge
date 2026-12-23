@@ -350,7 +350,7 @@ class EsphomeEcho:
                 # "Alexa", e il comando arriva dopo una pausa.
                 if pcm is None or listener.ended or not (answer or listener.voiced_s < 1.2):
                     break
-                text = speech.strip_wake_word(await speech.transcribe(pcm))
+                text, ask = await speech.hear(pcm)
                 left = deadline - time.monotonic()
                 if text or left <= 0:
                     break
@@ -363,10 +363,10 @@ class EsphomeEcho:
                 self._send(Ev.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized", "message": "nessun parlato"})
                 self._send(Ev.VOICE_ASSISTANT_RUN_END)
                 return
-            text_task = asyncio.get_running_loop().create_task(speech.transcribe(pcm)) if text is None else None
+            text_task = asyncio.get_running_loop().create_task(speech.hear(pcm)) if text is None else None
             whispered, why = await self._whispered(tonal, seq_before)
             if text_task:
-                text = speech.strip_wake_word(await text_task)
+                text, ask = await text_task
             log.info("%s: hai detto: %r%s", self.name, text,
                      f" (sussurrato, {why}: risposta a {c.WHISPER_GAIN_DB:+.0f} dB)" if whispered else "")
             if not text:
@@ -374,11 +374,11 @@ class EsphomeEcho:
                 self._send(Ev.VOICE_ASSISTANT_RUN_END)
                 return
             self._send(Ev.VOICE_ASSISTANT_STT_END, {"text": text})
-            if text.strip(" .!?,").lower() in ("stop", "basta"):
+            if speech.is_stop(text):
                 await asyncio.sleep(1)                            # se è per la musica o la suoneria l'Echo annulla qui
             if whispered:
                 stream.gain = speech.whisper_gain()
-            await self._reply(text, stream)
+            await self._reply(ask, stream)
         except asyncio.CancelledError:
             if stream:
                 stream.finish()

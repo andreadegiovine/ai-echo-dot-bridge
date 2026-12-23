@@ -5,20 +5,20 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from echobridge.stt_qwen import BASE, recited, vocabulary  # noqa: E402
 
-V = vocabulary(" San Giovanni la Punta, Catania,, catania, Coldplay ")
+V = vocabulary(" Reggio nell'Emilia, Verona,, verona, Coldplay ")
 RECITED = {
-    "San Giovanni la Punta Catania Coldplay tapparella Zecchino d'Oro asciugatrice": True,
+    "Reggio nell'Emilia Verona Coldplay tapparella Zecchino d'Oro asciugatrice": True,
     "Tapparella, asciugatrice.": True,
     "tapparella": False,
     "Coldplay.": False,
     "sì.": False,
     "": False,
-    "Quanti abitanti fa San Giovanni la Punta?": False,
-    "Catania, che tempo fa a Catania": False,
+    "Quanti abitanti fa Reggio nell'Emilia?": False,
+    "Verona, che tempo fa a Verona": False,
     "apri la tapparella e avvia l'asciugatrice": False,
 }
 bad = [(a, recited(a, V), b) for a, b in RECITED.items() if recited(a, V) != b]
-if V != ["San Giovanni la Punta", "Catania", "Coldplay", *BASE]:
+if V != ["Reggio nell'Emilia", "Verona", "Coldplay", *BASE]:
     bad.append(("vocabolario", V, ""))
 if vocabulary("") != BASE:
     bad.append(("vocabolario vuoto", vocabulary(""), BASE))

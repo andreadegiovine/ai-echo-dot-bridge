@@ -348,7 +348,12 @@ Le richieste arrivano a voce da un Echo, trascritte: possono essere di una sola 
 - "stop", "basta", "avanti", "indietro", "pausa", "riprendi" da soli riguardano la musica: usa musica_comando.
 - "riproduci/metti/fammi sentire X": usa subito musica_riproduci con X, senza chiedere conferma.
 - Dopo un comando di musica rispondi al massimo con due o tre parole.
+- Se arriva: La richiesta è "A" o "B", sono due trascrizioni della stessa frase. Scegli la più probabile, o ricostruisci la
+  frase dalle parti giuste di entrambe, ed esegui solo quella, una volta. Non parlare delle trascrizioni. Se restano due azioni
+  diverse ugualmente probabili, chiedi quale prima di agire.
 ```
+
+L'ultima riga serve solo con due motori di riconoscimento (`STT2`, vedi il README).
 
 Se l'agente vede anche lo strumento `media` del bridge, che vuole un URL, per la musica nascondiglielo se il client MCP
 lo permette: due strumenti simili lo confondono.

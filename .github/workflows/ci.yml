@@ -63,6 +63,7 @@ jobs:
           .venv/bin/python tests/spoken_test.py
           .venv/bin/python tests/stt_window_test.py
           .venv/bin/python tests/stt_qwen_test.py
+          .venv/bin/python tests/hear_test.py
           ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/wake_pause_test.py
 
       - name: Test end-to-end (modalità Wyoming)

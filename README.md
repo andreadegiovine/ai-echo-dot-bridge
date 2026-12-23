@@ -125,14 +125,14 @@ attivi vengono riavviati da soli.
 
 ```bash
 bash install.sh
-# Opzioni: STT=turbo bash install.sh                       (riconoscimento più preciso ma più lento, vedi "Se capisce male"; anche STT=qwen)
+# Opzioni: STT=turbo bash install.sh                       (riconoscimento più preciso ma più lento, vedi "Se capisce male"; anche STT=qwen e STT2=parakeet)
 #          VOICE=serena bash install.sh                    (voce più naturale, vedi sotto)
 ```
 
 Lo script:
 
 - installa Python, crea l'utente `echobridge` e il venv in `/opt/echo-bridge` con le librerie sotto;
-- crea tre servizi systemd: `wyoming-whisper`, `wyoming-piper` ed `echo-bridge`;
+- crea tre servizi systemd: `wyoming-whisper`, `wyoming-piper` ed `echo-bridge` (più `wyoming-whisper2` con `STT2`);
 - al primo avvio scarica il modello Parakeet da GitHub (circa 500 MB) e la voce Piper da Hugging Face, quindi il container deve uscire su internet.
 
 | Libreria | A cosa serve |
@@ -588,9 +588,24 @@ Con una GPU NVIDIA turbo è molto più veloce: si può far girare `wyoming-faste
 
 **Qwen3-ASR 1.7B:** `STT=qwen bash install.sh` ([`stt_qwen.py`](echobridge/stt_qwen.py), su CPU). Scarica 2,2 GB, usa circa 2,6 GB
 di RAM e impiega 1–2,5 s per frase su 4 core AVX2. Il suo punto forte è `STT_VOCABULARY`: luoghi, stanze, artisti e persone
-separati da virgole, per esempio `STT_VOCABULARY="San Giovanni la Punta, Catania, Coldplay"`, poi
+separati da virgole, per esempio `STT_VOCABULARY="Verona, Reggio nell'Emilia, Coldplay"`, poi
 `systemctl restart wyoming-whisper`. Mettici nomi, non frasi. Su 8 registrazioni vere di un Echo Show 8: 5 giuste nella prova di
 confronto e 5 con questo server, contro 4 di turbo e di Parakeet. Sono poche per dire che sia migliore in generale.
+
+**Due motori insieme:** `STT=qwen STT2=parakeet bash install.sh` avvia un secondo servizio, `wyoming-whisper2`, che ascolta lo
+stesso audio. Motori diversi sbagliano in modo diverso, e l'agente può scegliere dal senso. Se i testi sono uguali (a parte
+maiuscole, punteggiatura e numeri in cifre o in parole) riceve la frase normale, altrimenti:
+
+```text
+La richiesta è "Chiore sono." o "Che ore sono?"
+```
+
+- Aggiungi al system prompt la riga che lo spiega: è in [REQUESTS.md](REQUESTS.md#musica).
+- Se il primo non sente niente la richiesta è rumore, anche se il secondo ha capito qualcosa. Se uno dei due dice solo "stop" o
+  "basta" vale quello. Se uno dei due non funziona basta l'altro; il secondo viene aspettato al massimo `STT2_WAIT_S` (2 s).
+- Con Qwen e Parakeet su 4 core: 0,3–0,7 s in più per frase rispetto a Qwen da solo, e circa 4 GB di RAM in tutto per i due.
+- Nel log: `journalctl -u echo-bridge | grep "trascrizioni diverse"`.
+- `STT2=off bash install.sh` lo spegne. La scelta resta salvata per gli aggiornamenti.
 
 4. **Ascolta cosa arriva:** metti `SAVE_AUDIO=20`, riavvia `echo-bridge` e ascolta i WAV in
    `/var/lib/echo-bridge/state/audio`. Se la voce è chiara sbaglia il motore; se è bassa alza **Voice › Microphone › Mic
@@ -692,6 +707,7 @@ Nel container echo-bridge:
 
 ```bash
 systemctl disable --now echo-bridge wyoming-whisper wyoming-piper
+systemctl disable --now wyoming-whisper2      # solo con due motori (STT2)
 ```
 
 In alternativa elimini il container da Proxmox. Non tocca nient'altro: llama.cpp e il server MCP restano come sono.
