@@ -561,7 +561,7 @@ Perché passare dal bridge e non dare l'URL all'Echo direttamente:
 2. **Suono di attivazione:** **Voice › Wake sound** su **Automatic**, così non copre le prime sillabe. **Noise reduction**
    lasciala spenta.
 3. **Motore:** `STT=turbo bash install.sh` passa a Whisper large-v3-turbo. La scelta resta per gli aggiornamenti; si
-   torna indietro con `STT=parakeet`. In `WYO_WHISPER_INITIAL_PROMPT` metti le parole che usi spesso.
+   torna indietro con `STT=parakeet`. Più preciso ancora: `STT=large-v3` (3 GB da scaricare, circa 3,6 GB di RAM). In `WYO_WHISPER_INITIAL_PROMPT` metti le parole che usi spesso.
 
 Prove su comandi di casa, voci sintetiche in una stanza simulata, 4 core (Parakeet 60 frasi, turbo 20):
 
@@ -578,6 +578,9 @@ qui solo 10 (`STT_WINDOW`, più se la frase è lunga). Su 40 frasi che iniziano 
 invece di 4,9 s nella stessa prova, e 38 giuste in entrambi i casi. I nomi propri vengono scritti
 meglio se li aggiungi a `WYO_WHISPER_INITIAL_PROMPT`. Se la CPU ha l'hyper-threading, prova anche
 `THREADS=<core fisici> bash install.sh`.
+
+Con 96 frasi brevi volutamente difficili ("che ore sono", rumore forte), stessi audio e 4 core: `large-v3` 50 giuste in
+circa 1,7 s, `turbo` 38 in circa 0,7 s. Su un campione di 32: `large-v3` 20, `turbo` 16, `parakeet` 13, Qwen3-ASR 0.6B 11.
 
 Con una GPU NVIDIA turbo è molto più veloce: si può far girare `wyoming-faster-whisper` su quella macchina e puntarci
 `STT_URI`.
