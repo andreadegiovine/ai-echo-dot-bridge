@@ -125,7 +125,7 @@ attivi vengono riavviati da soli.
 
 ```bash
 bash install.sh
-# Opzioni: STT=turbo bash install.sh                       (riconoscimento più preciso ma più lento, vedi "Se capisce male"; anche STT=qwen e STT2=parakeet)
+# Opzioni: STT=turbo bash install.sh                       (riconoscimento più preciso ma più lento, vedi "Se capisce male"; consigliato: STT=cohere)
 #          VOICE=serena bash install.sh                    (voce più naturale, vedi sotto)
 ```
 
@@ -143,7 +143,7 @@ Lo script:
 | `sherpa-onnx` 1.13.8 | motore di Parakeet v3 |
 | `wyoming-piper` 2.5.4 | server TTS (Piper) |
 | `num2words` 0.5.14 | numeri in parole per le altre voci |
-| `webrtcvad-wheels` 2.0.14 | rileva quando hai smesso di parlare |
+| `pysilero-vad` 3.4.1 | rileva quando hai smesso di parlare |
 | `httpx` 0.28.1 | chiamate in streaming all'agente |
 | `numpy` 2.5.5 | riconoscimento del sussurro e attenuazione dell'audio |
 | `ffmpeg` (pacchetto Debian) | decodifica la musica (YouTube e altre sorgenti) |
@@ -544,8 +544,8 @@ Perché passare dal bridge e non dare l'URL all'Echo direttamente:
 | `l'Echo ha già una chiave che il bridge non conosce` | era in Home Assistant: vedi [B4](#b4-modalità-esphome-non-cè-niente-da-cambiare) |
 | Risponde ma non si sente niente | l'Echo deve raggiungere il container sulla porta 8124; con più schede di rete imposta `PUBLIC_HOST` |
 | L'agente non vede gli strumenti | indirizzo `http://<ip-echo-bridge>:8124/mcp` nel client MCP dell'agente, e `API_TOKEN` se impostato |
-| Si accende ma `non hai detto niente` | Volume della voce o `VAD_MODE=1`; aumenta `NO_SPEECH_S` |
-| Taglia la frase a metà | Aumenta `SILENCE_MS` (1000–1200) |
+| Si accende ma `non hai detto niente` | Volume della voce o `VAD_MODE=1` (0 = sente di più, 3 = di meno); aumenta `NO_SPEECH_S` |
+| Taglia la frase a metà | Aumenta `SILENCE_MS` (1000–1200); se cali di voce a fine frase, `VAD_RANGE_DB=12` |
 | Trascrizioni sbagliate, inizio della frase tagliato, "avanti" ignorato | vedi [Se capisce male](#se-capisce-male) |
 | Risposta lenta | `journalctl -u echo-bridge`: guarda dopo quanto arriva `risposta:`. Di solito è l'agente, quindi disattiva il "thinking" |
 | Errore STT o TTS | `journalctl -u wyoming-whisper -u wyoming-piper` |
@@ -561,8 +561,41 @@ Perché passare dal bridge e non dare l'URL all'Echo direttamente:
    una pausa continua ad ascoltare (solo in modalità ESPHome).
 2. **Suono di attivazione:** **Voice › Wake sound** su **Automatic**, così non copre le prime sillabe. **Noise reduction**
    lasciala spenta.
-3. **Motore:** `STT=turbo bash install.sh` passa a Whisper large-v3-turbo. La scelta resta per gli aggiornamenti; si
-   torna indietro con `STT=parakeet`. Più preciso ancora: `STT=large-v3` (3 GB da scaricare, circa 3,6 GB di RAM). In `WYO_WHISPER_INITIAL_PROMPT` metti le parole che usi spesso.
+3. **Motore:** `STT=cohere bash install.sh`, il più preciso (sotto). La scelta resta per gli aggiornamenti.
+
+#### Cohere Transcribe 2 con le frasi di casa (consigliato)
+
+[`stt_cohere.py`](echobridge/stt_cohere.py), tutto locale su CPU: 2,3 GB da scaricare, 2,4 GB di RAM, 0,5–1,5 s a frase su 4 core AVX2.
+Come fanno gli assistenti commerciali, non si ferma alla prima trascrizione: se non è sicura ne cerca altre, e quelle che
+corrispondono a ciò che si dice in casa partono con un piccolo vantaggio. "Che ho reso?" diventa "Che ore sono?", mentre una
+frase davvero diversa resta com'è.
+
+- **Nomi** (luoghi, artisti, persone), in `/etc/echo-bridge/echo-bridge.env`: `STT_VOCABULARY="Verona, Coldplay, Zia Pina"`.
+- **Frasi e stanze**, in `/etc/echo-bridge/frasi.txt`: adatta gli elenchi in cima (`stanza = …`) e aggiungi le tue. Non è un
+  elenco di comandi permessi: il resto viene capito lo stesso.
+- Dopo una modifica: `systemctl restart wyoming-whisper`. Le correzioni si vedono con `journalctl -u wyoming-whisper | grep scelto`.
+
+| Frasi giuste, stessi audio | `cohere` | solo il modello | `large-v3` | `turbo` | `parakeet` |
+|---|---|---|---|---|---|
+| 8 registrazioni vere di un Echo Show 8 | **8** | 6 | 2 | 4 | 4 |
+| 96 frasi brevi difficili (sintetiche, metà con la TV forte) | **60** | 55 | 50 | 38 | – |
+| 60 frasi mai viste durante la messa a punto (sintetiche) | **52** | 52 | – | – | – |
+
+Le 8 registrazioni sono servite anche a scegliere il metodo: con altre voci e altre stanze aspettati meno del 100%.
+
+**E un LLM che ascolta l'audio da solo?** Provati con llama.cpp sulle stesse 8 registrazioni: Gemma 4 E4B 3, Gemma 4 12B 3 (e inventa
+richieste mai fatte), Qwen3-Omni 30B-A3B 3. Conviene tenere separati riconoscimento e agente.
+
+#### Quando finisci di parlare
+
+La fine della frase è riconosciuta da una rete neurale (Silero): il ronzio della stanza non allunga più la richiesta, e
+nemmeno chi parla più piano di te di almeno `VAD_RANGE_DB` (8 dB; la TV a volume normale). Con la TV forte quanto te non
+basta: abbassala all'ascolto con `EVENT_WEBHOOK`, o prova **Voice › Requests › End of request** nella pagina dell'Echo.
+
+#### Altri motori
+
+`STT=turbo` (Whisper large-v3-turbo), `STT=parakeet` (il più rapido), `STT=large-v3` (3 GB da scaricare, circa 3,6 GB di RAM), `STT=qwen`.
+Per i Whisper metti le parole che usi spesso in `WYO_WHISPER_INITIAL_PROMPT`.
 
 Prove su comandi di casa, voci sintetiche in una stanza simulata, 4 core (Parakeet 60 frasi, turbo 20):
 

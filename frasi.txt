@@ -1,0 +1,102 @@
+# Frasi che si dicono di solito in casa. Usate da STT=cohere: quando l'ascolto è incerto fra due frasi, vince quella qui sotto.
+# Non è un elenco di comandi permessi: tutto il resto viene capito lo stesso.
+#
+#   (a|b)      una delle alternative          [a]       parola facoltativa
+#   {nome}     una voce dell'elenco "nome"    {numero}  da 1 a 100
+#
+# I nomi propri (luoghi, artisti, persone) vanno in STT_VOCABULARY, in echo-bridge.env: valgono dentro qualsiasi frase.
+# Dopo aver modificato questo file: systemctl restart wyoming-whisper
+
+# --- Adatta questi elenchi alla tua casa -------------------------------------------------------------------------------
+stanza = soggiorno | salotto | cucina | camera | cameretta | bagno | corridoio | ingresso | studio | garage | giardino | balcone | terrazzo | cantina
+elettrodomestico = lavatrice | asciugatrice | lavastoviglie
+acceso_spento = televisione | tv | condizionatore | clima | climatizzatore | aria condizionata | deumidificatore | ventilatore | stufa | riscaldamento | scaldabagno | forno | robot | caffettiera
+
+# --- Ora, data, meteo ---------------------------------------------------------------------------------------------------
+che ora è
+che ore sono
+che giorno è [oggi|domani]
+quanti ne abbiamo oggi
+che tempo fa [oggi|domani|fuori]
+che tempo farà [oggi|domani|dopodomani|nel fine settimana]
+(oggi|domani|stasera) piove
+[domani] pioverà [oggi|domani|stasera]
+quanti gradi ci sono [fuori|in casa]
+quanti gradi ci sono in {stanza}
+che temperatura c'è [fuori|in casa]
+
+# --- Luci e tapparelle --------------------------------------------------------------------------------------------------
+(accendi|spegni) (la luce|le luci|tutte le luci)
+(accendi|spegni) (la luce|le luci) (in|del|della|dello|dell') {stanza}
+(accendi|spegni) tutto
+[metti] [la] luce al {numero} per cento
+(alza|abbassa) (la luce|le luci)
+(alza|abbassa|apri|chiudi) (la tapparella|le tapparelle|tutte le tapparelle|la tenda|le tende|la serranda|le serrande)
+(alza|abbassa|apri|chiudi) (la tapparella|le tapparelle|la tenda|le tende) (in|del|della|dello|dell') {stanza}
+(apri|chiudi) (il cancello|il garage|la porta)
+
+# --- Clima ed elettrodomestici ------------------------------------------------------------------------------------------
+(accendi|spegni) (il|la|lo|l') {acceso_spento}
+(accendi|spegni) (il|la|lo|l') {acceso_spento} (in|del|della|dello|dell') {stanza}
+(imposta|metti) [la temperatura|il condizionatore|il clima] a {numero} gradi
+(avvia|ferma|accendi|spegni) (la|l') {elettrodomestico}
+a che punto è (la|l') {elettrodomestico}
+quanto manca (alla|all') {elettrodomestico}
+(la|l') {elettrodomestico} (è finita|ha finito)
+quanto stiamo consumando
+quanta (energia|corrente) stiamo consumando
+quanto producono i pannelli
+(attiva|disattiva) l'allarme
+la porta è (chiusa|aperta)
+le finestre sono (chiuse|aperte)
+
+# --- Timer, sveglie, promemoria -----------------------------------------------------------------------------------------
+[metti|imposta] un timer
+[metti|imposta] [un] timer (di|da) {numero} (minuti|secondi|ore)
+[metti|imposta] un timer di (un minuto|un'ora|mezz'ora)
+quanto manca [al timer]
+(annulla|cancella|ferma) (il timer|tutti i timer|la sveglia|tutte le sveglie|il promemoria)
+(svegliami|metti la sveglia) (alle|domani alle) {numero}
+(svegliami|metti la sveglia) (alle|domani alle) {numero} e (mezza|un quarto|trenta|quindici)
+che (sveglie|timer|promemoria) ho
+che impegni ho [oggi|domani]
+che notifiche ho
+leggi (le notifiche|i messaggi)
+
+# --- Musica e volume ----------------------------------------------------------------------------------------------------
+stop
+basta
+annulla
+pausa
+riprendi
+continua
+avanti
+indietro
+ripeti
+[canzone] successiva
+[canzone] precedente
+metti (musica|un po' di musica|la radio|musica rilassante)
+(ferma|spegni|metti in pausa) la musica
+che canzone è [questa]
+chi canta [questa canzone]
+(alza|abbassa) [il] volume
+[metti] [il] volume [a|al] {numero}
+[metti] [il] volume al {numero} per cento
+(più|meno) forte
+più piano
+
+# --- Altro --------------------------------------------------------------------------------------------------------------
+sì
+no
+ok
+grazie
+va bene
+buongiorno
+buonasera
+buonanotte
+esco di casa
+sono a casa
+raccontami (una barzelletta|una storia)
+(dammi|leggimi) le notizie
+cosa c'è nella lista della spesa
+(lancia un dado|testa o croce)

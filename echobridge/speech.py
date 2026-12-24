@@ -1,5 +1,6 @@
 """Servizi vocali e agente: STT (Wyoming), TTS (Wyoming), agente OpenAI-compatibile, fine frase, sussurro."""
 import asyncio
+import collections
 import contextlib
 import json
 import logging
@@ -10,8 +11,8 @@ import wave
 
 import httpx
 import numpy as np
-import webrtcvad
 from num2words import num2words
+from pysilero_vad import SileroVoiceActivityDetector
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.client import AsyncClient
@@ -24,7 +25,8 @@ from .planner import now_local
 log = logging.getLogger("echo-bridge")
 
 RATE, WIDTH, CH = 16000, 2, 1
-FRAME = 480 * WIDTH                                              # 30 ms a 16 kHz per webrtcvad
+FRAME, FRAME_S = 512 * WIDTH, 0.032                             # blocco di Silero VAD
+PRE_ROLL, POST_ROLL = 4800 * WIDTH, 4000 * WIDTH                 # 0,3 s prima e 0,25 s dopo la voce
 SENTENCE_END = re.compile(r"(.+?[.!?;:…])(\s+|$)|(.+?)\n+", re.S)
 END_OF_STREAM = object()
 
@@ -93,7 +95,9 @@ class Listener:
         self.no_speech_s = c.NO_SPEECH_S if no_speech_s is None else no_speech_s
         self.voiced_s = 0.0                                      # quanto parlato c'era nell'ultimo result()
         self.ended = False                                       # l'Echo ha chiuso il microfono
-        self.vad = webrtcvad.Vad(c.VAD_MODE)
+        self.vad = SileroVoiceActivityDetector()
+        self.threshold = {0: 0.3, 1: 0.4, 3: 0.6}.get(c.VAD_MODE, 0.5)
+        self.pending = b""
         self.q = asyncio.Queue()
         self.on_speech = None                                    # callback al primo parlato (STT_VAD_START)
 
@@ -104,14 +108,31 @@ class Listener:
         self.q.put_nowait(END_OF_STREAM)
 
     async def result(self):
-        audio, pending = bytearray(), b""
-        voiced_run, speech, silence_ms = 0, False, 0
+        audio = bytearray(self.pending)
+        run, speech, silence = 0, False, 0                       # in blocchi da 32 ms
+        first = last = 0                                         # dove comincia e finisce la voce, in byte
+        maybe = 0                                                # ultimo punto senza niente che somigli a voce (sussurro, inizio)
         speech_frames = tonal_frames = 0
+        recent, loud = collections.deque(maxlen=8), 0.0          # potenza degli ultimi 256 ms, e la più alta sentita
+        powers = []                                              # di ogni blocco, finché non c'è voce
         self.voiced_s = 0.0
-        start = time.monotonic()
+        start, used = time.monotonic(), 0
+
+        def whispered():
+            """Blocchi nettamente più forti (12 dB) del silenzio che li segue: un sussurro, che Silero a volte non riconosce."""
+            n = round(c.SILENCE_MS / 1000 / FRAME_S)
+            if len(powers) < n + 10:
+                return []
+            a = np.array(powers)
+            strong = np.flatnonzero(a[:-n] > 16 * max(a[-n:].mean(), 100.0))
+            return strong if len(strong) >= 10 and a[-n:].max() < a[strong].mean() / 8 else []
 
         def done():
-            return (bytes(audio) if speech else None), (tonal_frames / speech_frames if speech_frames else 1.0)
+            if not speech:
+                return None, 1.0
+            # solo la voce, con un po' di margine: meno audio da trascrivere e niente rumore o TV dopo la frase
+            pcm = bytes(audio[max(0, first - PRE_ROLL):last + POST_ROLL])
+            return pcm, (tonal_frames / speech_frames if speech_frames else 1.0)
 
         while True:
             left = (self.no_speech_s if not speech else c.MAX_REQUEST_S) - (time.monotonic() - start)
@@ -125,26 +146,47 @@ class Listener:
                 self.ended = True
                 return done()
             audio += data
-            pending += data
-            while len(pending) >= FRAME:
-                frame, pending = pending[:FRAME], pending[FRAME:]
-                if self.vad.is_speech(frame, RATE):
-                    self.voiced_s += 0.03
+            while len(audio) - used >= FRAME:
+                frame = bytes(audio[used:used + FRAME])
+                used += FRAME
+                self.pending = bytes(audio[used:])
+                x = np.frombuffer(frame, "<i2").astype(np.float32)
+                recent.append(float(np.mean(x * x)))
+                if not speech:
+                    powers.append(recent[-1])
+                power = sum(recent) / len(recent)
+                p = self.vad(frame)
+                if p < self.threshold / 3:
+                    maybe = used
+                # una volta cominciato basta meno; chi è molto più piano di te (TV, altre persone) non conta
+                voice = p >= (self.threshold - 0.15 if speech else self.threshold)
+                if voice and speech and c.VAD_RANGE_DB > 0 and power < loud * 10 ** (-c.VAD_RANGE_DB / 10):
+                    voice = False
+                if voice:
+                    self.voiced_s += FRAME_S
                     if c.WHISPER_DETECT:
                         speech_frames += 1
                         tonal_frames += is_voiced(frame)
-                    voiced_run += 1
-                    silence_ms = 0
-                    if voiced_run >= 5 and not speech:              # 150 ms di voce: stai parlando
+                    run, silence, last, loud = run + 1, 0, used, max(loud, power)
+                    if run >= 4 and not speech:                  # 130 ms di voce: stai parlando
                         speech, start = True, time.monotonic()  # MAX_REQUEST_S vale da quando cominci
+                        first = maybe
                         if self.on_speech:
                             self.on_speech()
                 else:
-                    voiced_run = 0
-                    silence_ms += 30
-                    if speech and silence_ms >= c.SILENCE_MS:
+                    run = 0
+                    silence += 1
+                    if speech and silence * FRAME_S * 1000 >= c.SILENCE_MS:
                         return done()
-
+                    if not speech:
+                        loud = 0.0
+                        strong = whispered()
+                        if len(strong):
+                            speech, first, last = True, int(strong[0]) * FRAME, int(strong[-1] + 1) * FRAME
+                            self.voiced_s = len(strong) * FRAME_S
+                            speech_frames = len(strong)
+                            tonal_frames = sum(is_voiced(bytes(audio[i * FRAME:(i + 1) * FRAME])) for i in strong)
+                            return done()
 
 
 def chat_id(device: str) -> str:

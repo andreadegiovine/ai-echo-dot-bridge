@@ -57,6 +57,7 @@ LLM_CHAT_HEADER = env("LLM_CHAT_HEADER", "X-OpenWebUI-Chat-Id")   # "<id dell'Ec
 LLM_EXTRA = json.loads(env("LLM_EXTRA_JSON", "{}"))
 
 VAD_MODE = env("VAD_MODE", 2, int)
+VAD_RANGE_DB = env("VAD_RANGE_DB", 8.0, float)      # chi parla più piano di te di così tanti dB non allunga la richiesta
 SILENCE_MS = env("SILENCE_MS", 800, int)
 NO_SPEECH_S = env("NO_SPEECH_S", 6.0, float)
 MAX_REQUEST_S = env("MAX_REQUEST_S", 15.0, float)

@@ -63,6 +63,7 @@ jobs:
           .venv/bin/python tests/spoken_test.py
           .venv/bin/python tests/stt_window_test.py
           .venv/bin/python tests/stt_qwen_test.py
+          .venv/bin/python tests/stt_cohere_test.py
           .venv/bin/python tests/hear_test.py
           ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/wake_pause_test.py
 
@@ -72,4 +73,5 @@ jobs:
       - name: Test end-to-end (modalità ESPHome, MCP, arbitraggio)
         run: |
           espeak-ng -v it -s 150 -w voce.wav "Alexa, accendi la luce del soggiorno e dimmi che tempo fa domani"
+          ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/listener_test.py "$PWD/voce.wav"
           .venv/bin/python tests/esphome_e2e.py "$PWD/hassmic-host" "$PWD/voce.wav"

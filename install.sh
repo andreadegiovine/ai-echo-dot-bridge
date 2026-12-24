@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installa echo-bridge + faster-whisper + Piper in un container Debian 13. Da eseguire come root nel container,
 # dalla cartella del repository https://github.com/andreadegiovine/ai-echo-dot-bridge:  bash install.sh
-# Variabili opzionali: STT (parakeet, turbo, qwen, oppure un modello faster-whisper; resta salvata in echo-bridge.env come STT_MODEL),
+# Variabili opzionali: STT (cohere, parakeet, turbo, qwen, oppure un modello faster-whisper; resta salvata in echo-bridge.env come STT_MODEL),
 # STT2: secondo motore insieme al primo (stessi valori, diverso da STT; off lo toglie; resta salvato come STT2_MODEL),
 # THREADS (default nproc; resta salvata),
 # VOICE: serena, kokoro-sara, supertonic-f1 … supertonic-f5, dii, oppure una voce Piper (default it_IT-paola-medium); VOICE_SPEED (es. 1.1).
@@ -18,6 +18,7 @@ STT2=${STT2:-$(saved STT2_MODEL)}; STT2=${STT2:-off}
 [ "$STT2" != "$STT" ] || { echo "STT2 deve essere un motore diverso da STT ($STT), oppure off"; exit 1; }
 stt_cmd() {   # stt_cmd <motore>: modulo e parametri
   case $1 in
+    cohere)   echo "echobridge.stt_cohere --phrases /etc/echo-bridge/frasi.txt" ;;
     qwen)     echo "echobridge.stt_qwen" ;;
     parakeet) echo "echobridge.stt_server --stt-library sherpa --model sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" ;;
     turbo)    echo "echobridge.stt_server --stt-library faster-whisper --model deepdml/faster-whisper-large-v3-turbo-ct2 --compute-type int8 --beam-size 5" ;;
@@ -49,6 +50,7 @@ rm -rf $APP/echobridge $APP/echo_bridge.py
 cp -r echobridge $APP/
 install -m 755 selftest.py $APP/
 [ -f /etc/echo-bridge/echo-bridge.env ] || install -m 640 echo-bridge.env /etc/echo-bridge/echo-bridge.env
+[ -f /etc/echo-bridge/frasi.txt ] || install -m 644 frasi.txt /etc/echo-bridge/frasi.txt
 chown -R echobridge:echobridge $APP /var/lib/echo-bridge
 chgrp echobridge /etc/echo-bridge/echo-bridge.env
 
@@ -57,7 +59,7 @@ for kv in "TTS_VOICE=$VOICE" "TTS_SPEED=$VOICE_SPEED" "STT_MODEL=$STT" "STT2_MOD
   if grep -q "^${kv%%=*}=" $ENV_FILE; then sed -i "s|^${kv%%=*}=.*|$kv|" $ENV_FILE; else echo "$kv" >> $ENV_FILE; fi
 done
 [ "$THREADS" = "$(nproc)" ] && sed -i '/^THREADS=/d' $ENV_FILE || { sed -i '/^THREADS=/d' $ENV_FILE; echo "THREADS=$THREADS" >> $ENV_FILE; }
-for k in WYO_WHISPER_INITIAL_PROMPT STT_VOCABULARY; do grep -q "^$k=" $ENV_FILE || grep "^$k=" echo-bridge.env >> $ENV_FILE; done
+for k in WYO_WHISPER_INITIAL_PROMPT STT_VOCABULARY VAD_RANGE_DB; do grep -q "^$k=" $ENV_FILE || grep "^$k=" echo-bridge.env >> $ENV_FILE; done
 case $VOICE in
   serena|kokoro-sara|supertonic-f[1-5]|dii)
     TTS_CMD="echobridge.tts_server --voice $VOICE --speed $VOICE_SPEED --threads $THREADS --data-dir /var/lib/echo-bridge/voci" ;;

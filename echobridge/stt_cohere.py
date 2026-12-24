@@ -1,0 +1,327 @@
+"""Cohere Transcribe 2 (ONNX, su CPU) dietro il protocollo Wyoming, con una preferenza per le frasi e i nomi di casa:
+    python -m echobridge.stt_cohere --uri tcp://127.0.0.1:10300 --data-dir <cartella> --phrases frasi.txt
+
+Il modello dà un punteggio (logaritmo della probabilità) a ogni frase possibile. Con una frase detta in fretta o da lontano
+quella giusta è spesso seconda o terza per un soffio: "che ho risolto?" -3,4 e "che ore sono?" -3,5. Quando la prima
+risposta non è sicura se ne cercano altre, e quelle in frasi.txt o con un nome di STT_VOCABULARY partono con un piccolo
+vantaggio. Una frase che non c'entra è molto più lontana (-10 e oltre), quindi non viene mai scelta."""
+import argparse
+import asyncio
+import bisect
+import functools
+import hashlib
+import logging
+import os
+import re
+import shutil
+import time
+import unicodedata
+import urllib.request
+
+import numpy as np
+import onnxruntime as ort
+from num2words import num2words
+from tokenizers import Tokenizer
+from wyoming.asr import Transcribe, Transcript
+from wyoming.audio import AudioChunk, AudioChunkConverter, AudioStart, AudioStop
+from wyoming.error import Error
+from wyoming.event import Event
+from wyoming.info import AsrModel, AsrProgram, Attribution, Describe, Info
+from wyoming.server import AsyncEventHandler, AsyncServer
+
+log = logging.getLogger("stt")
+URL = "https://huggingface.co/onnx-community/cohere-transcribe-2.0-ONNX/resolve/03597dd031704c6ca168d70cfe7026176dd952b5/"
+FILES = {                                                        # versione fissata, con controllo sha256
+    "tokenizer.json": "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+    "onnx/decoder_model_merged_q4.onnx": "3feaf38843453f8d214ebfa74fe71fae1f2e34bdbc1a42a4568f53ff6599fb7d",
+    "onnx/decoder_model_merged_q4.onnx_data": "02df5f34e56c9df9731cb07df306f28893d20eeb0f6a605296be9084b0792e3c",
+    "onnx/encoder_model_q4.onnx": "34dbbc4dff74a1cf1e419f65494bad993953e125fa385cf9f32cf12a008773bf",
+    "onnx/encoder_model_q4.onnx_data": "6e94aa110c11a693595ddbd338454807fb67af1b7c7d4f3113008b278bd3422f",
+    "onnx/encoder_model_q4.onnx_data_1": "8b083a54bbb5f4acdb043a2465b09b1c3a9fa11807f6bf5d629ba82eeb06f5e7",
+}
+NAME = "cohere-transcribe-2.0-q4"
+EOS = 3
+# <|startofcontext|> <|startoftranscript|> … trascrizione letterale, lingua
+PROMPT = {"it": [13764, 7, 4, 5, 221, 97]}
+MAX_S = 30
+
+SURE, SURE_TOKEN = -0.7, -0.05   # prima risposta con almeno questo punteggio (più un tanto a token): è quella, senza cercarne altre
+PHRASE = 4.0         # vantaggio di una frase di frasi.txt
+WORD = 3.0           # vantaggio di un nome di STT_VOCABULARY
+BEAM, PRUNE = 5, 5.0  # quante ipotesi insieme, e quanto possono stare sotto la migliore
+WAKE = re.compile(r"^(?:alexa|alexia|alessa|alessia|alex)(?=[^a-z]|$)[^a-z0-9]*")
+
+
+# --- audio -> spettrogramma mel, come nell'addestramento ---------------------------------------------------------------
+def _mel(n=128, sr=16000, nfft=512):
+    k = 27 / np.log(6.4)
+    top = 15 + np.log(sr / 2 / 1000) * k
+    m = np.linspace(0, top, n + 2)
+    p = np.where(m < 15, m * 200 / 3, 1000 * np.exp((m - 15) / k))
+    f = np.arange(nfft // 2 + 1) * sr / nfft
+    up = (f[None] - p[:-2, None]) / (p[1:-1] - p[:-2])[:, None]
+    down = (p[2:, None] - f[None]) / (p[2:] - p[1:-1])[:, None]
+    return np.maximum(0, np.minimum(up, down)) * (2 / (p[2:] - p[:-2]))[:, None]
+
+
+MEL = _mel()
+WINDOW = np.pad(np.hanning(400), 56)
+
+
+def features(x: np.ndarray) -> np.ndarray:
+    n = len(x) // 160
+    x = x + 1e-5 * np.random.default_rng(len(x)).normal(size=len(x))
+    x = np.pad(np.concatenate((x[:1], x[1:] - 0.97 * x[:-1])), 256)
+    frames = np.lib.stride_tricks.sliding_window_view(x, 512)[::160] * WINDOW
+    v = np.log((np.abs(np.fft.rfft(frames, axis=1)) ** 2) @ MEL.T + 2 ** -24)[:n]
+    return ((v - v.mean(0)) / (v.std(0, ddof=1) + 1e-5)).astype(np.float32)[None]
+
+
+# --- frasi e nomi di casa ----------------------------------------------------------------------------------------------
+def key(text: str) -> str:
+    """Solo lettere, senza accenti e spazi, numeri in parole, senza "Alexa" davanti: "Alexa, 10 minuti" -> "dieciminuti"."""
+    t = unicodedata.normalize("NFKD", text.lower().strip())
+    t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    t = WAKE.sub("", re.sub(r"^[^a-z0-9]+", "", t))
+    t = re.sub(r"\d{1,9}", lambda m: num2words(int(m.group()), lang="it"), t)
+    return re.sub(r"[^a-z]", "", "".join(ch for ch in unicodedata.normalize("NFKD", t) if not unicodedata.combining(ch)))
+
+
+def expand(line: str, lists: dict[str, list[str]]) -> list[str]:
+    """Tutte le frasi di una riga di frasi.txt. (a|b) alternative, [a|b] facoltativo, {elenco}."""
+    def seq(i, stop):                                             # fino a uno dei caratteri di stop
+        alts, cur = [], [""]
+        while i < len(line) and line[i] not in stop:
+            ch = line[i]
+            if ch in "([":
+                sub, i = seq(i + 1, ")" if ch == "(" else "]")
+                if i >= len(line):
+                    raise ValueError(f"manca una parentesi in {line!r}")
+                cur = [a + b for a in cur for b in (sub if ch == "(" else ["", *sub])]
+            elif ch == "{":
+                j = line.find("}", i)
+                name = line[i + 1:j].strip() if j > 0 else ""
+                if name not in lists:
+                    raise ValueError(f"elenco {name!r} non definito in {line!r}")
+                cur, i = [a + b for a in cur for b in lists[name]], j
+            elif ch == "|":
+                alts, cur = alts + cur, [""]
+            else:
+                cur = [a + ch for a in cur]
+            if len(cur) > 20000:
+                raise ValueError(f"troppe combinazioni in {line!r}")
+            i += 1
+        return alts + cur, i
+    out, end = seq(0, "")
+    return [" ".join(p.split()) for p in out]
+
+
+def read_phrases(path: str) -> list[str]:
+    lists, out = {"numero": [num2words(n, lang="it") for n in range(1, 101)]}, []
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        log.warning("frasi non lette: %s", e)
+        return out
+    for line in (ln.split("#")[0].strip() for ln in lines):
+        if not line:
+            continue
+        name, eq, items = line.partition("=")
+        if eq:
+            lists[name.strip()] = [i.strip() for i in items.split("|") if i.strip()]
+            continue
+        try:
+            out += expand(line, lists)
+        except ValueError as e:                                   # una riga sbagliata non deve fermare tutto
+            log.warning("riga ignorata: %s", e)
+    return out
+
+
+class Bias:
+    """Vantaggio di un testo, anche incompleto: cresce con la parte già scritta e sparisce se poi il testo cambia strada."""
+
+    def __init__(self, phrases, words):
+        self.phrases = sorted({key(p) for p in phrases} - {""})
+        self.words = sorted({k for k in map(key, words) if len(k) >= 4}, key=len, reverse=True)
+
+    def __call__(self, text: str, final: bool) -> float:
+        k = key(text)
+        if not k:
+            return 0.0
+        i = bisect.bisect_left(self.phrases, k)
+        best, near = 0.0, self.phrases[i] if i < len(self.phrases) else ""
+        if near == k:
+            best = PHRASE
+        elif not final and near.startswith(k):
+            best = PHRASE * len(k) / len(near)
+        words, rest = 0.0, k
+        for w in self.words:
+            if w in rest:
+                words += WORD
+                rest = rest.replace(w, "#")
+        if not final:
+            words += WORD * max((n / len(w) for w in self.words for n in range(min(len(w) - 1, len(rest)), 2, -1)
+                                 if rest.endswith(w[:n])), default=0)
+        return max(best, words)
+
+
+# --- modello -----------------------------------------------------------------------------------------------------------
+def ensure(data_dir: str) -> str:
+    path = os.path.join(data_dir, NAME)
+    for name, sha in FILES.items():
+        file = os.path.join(path, os.path.basename(name))
+        if os.path.exists(file):
+            continue
+        os.makedirs(path, exist_ok=True)
+        log.info("scarico %s", name)
+        tmp = file + ".parziale"
+        try:
+            with urllib.request.urlopen(URL + name, timeout=60) as r, open(tmp, "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+            with open(tmp, "rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != sha:
+                    raise RuntimeError(f"{name}: scaricato male (sha256 diverso)")
+            os.replace(tmp, file)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    return path
+
+
+class Model:
+    def __init__(self, path, threads, language="it"):
+        o = ort.SessionOptions()
+        o.intra_op_num_threads = threads
+        self.enc = ort.InferenceSession(os.path.join(path, "encoder_model_q4.onnx"), o, providers=["CPUExecutionProvider"])
+        self.dec = ort.InferenceSession(os.path.join(path, "decoder_model_merged_q4.onnx"), o, providers=["CPUExecutionProvider"])
+        self.tok = Tokenizer.from_file(os.path.join(path, "tokenizer.json"))
+        self.prompt = PROMPT[language]
+        self.outs = [i.name for i in self.dec.get_outputs()]
+        self.empty = {i.name: np.zeros([d if isinstance(d, int) else 0 for d in i.shape], np.float32)
+                      for i in self.dec.get_inputs() if i.name.startswith("past_key_values.")}
+
+    def step(self, hidden, ids, past=None):
+        """(logaritmi delle probabilità del prossimo token, memoria del decoder)"""
+        past = past or self.empty
+        r = dict(zip(self.outs, self.dec.run(None, {"input_ids": np.array([ids], np.int64), "encoder_hidden_states": hidden, **past})))
+        z = r["logits"][0, -1].astype(np.float64)
+        z -= z.max()
+        new = {}
+        for name, v in r.items():
+            if name.startswith("present."):
+                old = "past_key_values." + name[8:]
+                new[old] = v if v.shape[2] else past[old]         # la parte dell'encoder viene restituita solo la prima volta
+        return z - np.log(np.exp(z).sum()), new
+
+    def greedy(self, hidden, start, limit):
+        lp, past = start
+        ids, score = [], 0.0
+        while True:
+            t = int(lp.argmax())
+            score += float(lp[t])
+            if t == EOS or len(ids) >= limit:
+                return self.tok.decode(ids), score, len(ids)
+            ids.append(t)
+            lp, past = self.step(hidden, [t], past)
+
+    def search(self, hidden, start, limit, bias):
+        """Le ipotesi migliori con il vantaggio di bias: [(totale, punteggio del modello, testo)]"""
+        live, done = [(0.0, [], *start)], []
+        for _ in range(limit):
+            cand = []
+            for score, ids, lp, past in live:
+                top = np.argpartition(lp, -40)[-40:]
+                for t in top[lp[top] > lp[top].max() - 9]:
+                    s = score + float(lp[t])
+                    if t == EOS:
+                        text = self.tok.decode(ids)
+                        done.append((s + bias(text, True), s, text))
+                    else:
+                        cand.append((s + bias(self.tok.decode([*ids, int(t)]), False), s, ids, int(t), past))
+            done.sort(reverse=True)
+            cand.sort(key=lambda x: -x[0])
+            # chi sta sotto la migliore già finita può solo scendere, a parte il vantaggio che gli manca ancora
+            floor = max(done[0][0] - max(PHRASE, WORD) if done else -1e9, cand[0][0] - PRUNE if cand else 0)
+            live = [(s, [*ids, t], *self.step(hidden, [t], past)) for total, s, ids, t, past in cand[:BEAM] if total > floor]
+            if not live:
+                break
+        return done
+
+
+class Recognizer:
+    def __init__(self, model, bias):
+        self.model, self.bias = model, bias
+        self.lock = asyncio.Lock()                                # una frase alla volta: usa già tutti i core
+
+    def run(self, pcm: bytes) -> str:
+        x = np.frombuffer(pcm[:len(pcm) // 2 * 2], "<i2").astype(np.float32) / 32768
+        loud = np.flatnonzero(x)                                  # via il silenzio digitale (hassmic comincia con 0,8 s): con la TV
+                                                                  # accesa dimezzava le frasi capite
+        x = x[loud[0]:loud[-1] + 1][:MAX_S * 16000] if len(loud) else x[:0]
+        if len(x) < 4800:                                         # meno di 0,3 s
+            return ""
+        hidden = self.model.enc.run(["last_hidden_state"], {"input_features": features(x)})[0]
+        start = self.model.step(hidden, self.model.prompt)
+        limit = 12 + int(len(x) / 16000 * 8)
+        text, score, n = self.model.greedy(hidden, start, limit)
+        if score > SURE + SURE_TOKEN * n or not text.strip():
+            return text.strip()
+        best = max(self.model.search(hidden, start, limit, self.bias), default=(0, score, text))
+        if key(best[2]) != key(text):
+            log.info("scelto %r (%.1f) invece di %r (%.1f)", best[2].strip(), best[1], text.strip(), score)
+        return best[2].strip()
+
+    async def transcribe(self, pcm: bytes) -> str:
+        async with self.lock:
+            return await asyncio.to_thread(self.run, pcm)
+
+
+class Handler(AsyncEventHandler):
+    def __init__(self, rec, *a, **k):
+        super().__init__(*a, **k)
+        self.rec, self.pcm = rec, bytearray()
+        self.conv = AudioChunkConverter(rate=16000, width=2, channels=1)
+
+    async def handle_event(self, ev: Event) -> bool:
+        if Describe.is_type(ev.type):
+            by = Attribution(name="Cohere", url="https://huggingface.co/CohereLabs/cohere-transcribe-2.0")
+            m = AsrModel(name=NAME, attribution=by, installed=True, description="Cohere Transcribe 2", version=None, languages=["it"])
+            await self.write_event(Info(asr=[AsrProgram(name="echo-bridge-stt", attribution=by, installed=True,
+                                                        description="Cohere Transcribe", version=None, models=[m])]).event())
+        elif Transcribe.is_type(ev.type) or AudioStart.is_type(ev.type):
+            self.pcm.clear()
+        elif AudioChunk.is_type(ev.type):
+            self.pcm += self.conv.convert(AudioChunk.from_event(ev)).audio
+        elif AudioStop.is_type(ev.type):
+            t = time.monotonic()
+            try:
+                text = await self.rec.transcribe(bytes(self.pcm))
+            except Exception as e:                               # noqa: BLE001
+                log.exception("trascrizione non riuscita")
+                await self.write_event(Error(text=str(e)).event())
+                return False
+            log.info("%.1f s di audio in %.1f s: %s", len(self.pcm) / 32000, time.monotonic() - t, text)
+            await self.write_event(Transcript(text=text, language="it").event())
+            return False
+        return True
+
+
+async def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--uri", default="tcp://127.0.0.1:10300")
+    p.add_argument("--data-dir", required=True)
+    p.add_argument("--phrases", default="/etc/echo-bridge/frasi.txt")
+    p.add_argument("--language", choices=sorted(PROMPT), default="it")
+    p.add_argument("--cpu-threads", type=int, default=4)
+    a = p.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    bias = Bias(read_phrases(a.phrases), ["Alexa", *os.environ.get("STT_VOCABULARY", "").split(",")])
+    rec = Recognizer(Model(ensure(a.data_dir), a.cpu_threads, a.language), bias)
+    await rec.transcribe((np.random.default_rng(0).normal(size=32000) * 200).astype("<i2").tobytes())   # la prima frase vera parte subito
+    log.info("Cohere Transcribe pronto su %s: %d frasi, %d nomi", a.uri, len(bias.phrases), len(bias.words))
+    await AsyncServer.from_uri(a.uri).run(functools.partial(Handler, rec))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
