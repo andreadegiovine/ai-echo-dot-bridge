@@ -350,7 +350,7 @@ class EsphomeEcho:
                 # "Alexa", e il comando arriva dopo una pausa.
                 if pcm is None or listener.ended or not (answer or listener.voiced_s < 1.2):
                     break
-                text, ask = await speech.hear(pcm)
+                text, ask = await listener.hear(pcm)
                 left = deadline - time.monotonic()
                 if text or left <= 0:
                     break
@@ -363,7 +363,7 @@ class EsphomeEcho:
                 self._send(Ev.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized", "message": "nessun parlato"})
                 self._send(Ev.VOICE_ASSISTANT_RUN_END)
                 return
-            text_task = asyncio.get_running_loop().create_task(speech.hear(pcm)) if text is None else None
+            text_task = asyncio.get_running_loop().create_task(listener.hear(pcm)) if text is None else None
             whispered, why = await self._whispered(tonal, seq_before)
             if text_task:
                 text, ask = await text_task
@@ -391,6 +391,7 @@ class EsphomeEcho:
             self._send(Ev.VOICE_ASSISTANT_RUN_END)
         finally:
             self.listener = None
+            listener.close()
 
     async def _reply(self, text, stream):
         self._send(Ev.VOICE_ASSISTANT_INTENT_START)

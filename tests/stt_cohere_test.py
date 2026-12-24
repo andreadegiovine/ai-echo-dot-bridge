@@ -6,7 +6,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from echobridge.stt_cohere import PHRASE, WORD, Bias, expand, features, key, read_phrases  # noqa: E402
+from echobridge.stt_cohere import int8, PHRASE, WORD, Bias, expand, features, key, read_phrases  # noqa: E402
 
 ALL = read_phrases(os.path.join(ROOT, "frasi.txt"))
 B = Bias(ALL, ["Alexa", "Reggio nell'Emilia", " Coldplay", ""])
@@ -20,7 +20,18 @@ def error(line):
         return True
 
 
+def pb(field, b):
+    return bytes([field << 3 | 2, len(b)]) + b
+
+
+def tiny(attribute=b""):                                          # ModelProto: ir_version, graph con due nodi e un nome
+    return bytes([8, 8]) + pb(7, pb(1, pb(1, b"x") + pb(4, b"MatMulNBits") + attribute) + pb(1, pb(4, b"Add")) + pb(2, b"grafo"))
+
+
+LEVEL = pb(5, pb(1, b"accuracy_level") + bytes([24, 4, 160, 1, 2]))
 CHECKS = {
+    "8 bit: solo MatMulNBits": int8(tiny()) == (tiny(LEVEL), 1),
+    "8 bit: già indicato": int8(tiny(LEVEL)) == (tiny(LEVEL), 0),
     "chiave": key("Alexa, metti un timer di 10 minuti!") == "mettiuntimerdidieciminuti",
     "accenti": key("Che giorno è?") == key("che giorno e") == "chegiornoe",
     "alexandra non è alexa": key("Alexandra") == "alexandra",

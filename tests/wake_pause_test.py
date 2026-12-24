@@ -27,6 +27,12 @@ async def run(parts):
             self.n += 1
             return b"\0\0", 1.0
 
+        async def hear(self, pcm):
+            return await speech.hear(pcm)
+
+        def close(self):
+            pass
+
     async def transcribe(pcm):
         return next(texts)
 

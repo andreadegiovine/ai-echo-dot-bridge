@@ -44,6 +44,8 @@ ECHOS = parse_echos(env("ECHO_HOSTS", ""), PROTO)
 STT_URI = env("STT_URI", "tcp://127.0.0.1:10300")
 STT2_URI = env("STT2_URI", "")                       # secondo riconoscimento: se i testi sono diversi vanno tutti e due all'agente
 STT2_WAIT_S = env("STT2_WAIT_S", 2.0, float)         # quanto aspettarlo quando il primo ha già finito
+# trascrive già alla prima pausa, mentre aspetta SILENCE_MS: solo con un motore che si può interrompere se riprendi a parlare
+STT_EARLY = flag("STT_EARLY", env("STT_MODEL", "") == "cohere" and not STT2_URI)
 STT_LANG = env("STT_LANG", "it")
 TTS_URI = env("TTS_URI", "tcp://127.0.0.1:10200")
 TTS_VOICE = env("TTS_VOICE", "it_IT-paola-medium")

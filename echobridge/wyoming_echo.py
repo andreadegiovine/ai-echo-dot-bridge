@@ -87,7 +87,7 @@ class WyomingEcho:
                 await self.send(Error(text="no speech", code="stt-no-text-recognized").event())
                 return
             await self.send(VoiceStopped().event())               # anello: da "ascolto" a "penso"
-            text, ask = await speech.hear(pcm)
+            text, ask = await listener.hear(pcm)
             log.info("%s: hai detto: %r%s", self.name, text,
                      f" (sussurrato, parlato con tono {tonal:.0%}: risposta a {c.WHISPER_GAIN_DB:+.0f} dB)" if whispered else "")
             if not text:
@@ -103,6 +103,8 @@ class WyomingEcho:
                 await self.send(Error(text=str(e)[:200], code="bridge-error").event())
             except Exception:                                     # noqa: BLE001
                 pass
+        finally:
+            listener.close()
 
     async def reply(self, text, whispered=False):
         gain = speech.whisper_gain() if whispered else 1.0

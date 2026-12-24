@@ -189,12 +189,70 @@ def ensure(data_dir: str) -> str:
     return path
 
 
+def int8(model: bytes) -> tuple[bytes, int]:
+    """Il modello con accuracy_level=4 in ogni MatMulNBits, e quanti sono. Quello pubblicato non lo indica, e senza
+    onnxruntime moltiplica in virgola mobile invece che a 8 bit: un terzo di tempo in più. È protobuf, letto a mano per
+    non installare anche il pacchetto onnx."""
+    def number(b, i):
+        n = shift = 0
+        while True:
+            n, shift, i = n | (b[i] & 127) << shift, shift + 7, i + 1
+            if b[i - 1] < 128:
+                return n, i
+
+    def encode(n):
+        out = bytearray()
+        while n > 127:
+            out.append(n & 127 | 128)
+            n >>= 7
+        return bytes([*out, n])
+
+    def fields(b):                                                # (numero, contenuto se è un blocco, byte originali)
+        i = 0
+        while i < len(b):
+            at, value = i, None
+            tag, i = number(b, i)
+            kind = tag & 7
+            if kind == 0:
+                _, i = number(b, i)
+            elif kind == 2:
+                n, i = number(b, i)
+                value, i = b[i:i + n], i + n
+            else:
+                i += 8 if kind == 1 else 4
+            yield tag >> 3, value, b[at:i]
+
+    def block(field, b):
+        return encode(field << 3 | 2) + encode(len(b)) + b
+
+    count = 0
+    attribute = block(5, block(1, b"accuracy_level") + bytes([3 << 3, 4]) + encode(20 << 3) + bytes([2]))    # NodeProto.attribute, INT
+
+    def node(b):
+        nonlocal count
+        ours = [v for f, v, _ in fields(b) if f in (4, 5)]        # op_type e attributi
+        if b"MatMulNBits" not in ours or any(b"accuracy_level" in v for v in ours):
+            return b
+        count += 1
+        return b + attribute
+
+    def graph(b):
+        return b"".join(block(1, node(v)) if f == 1 else raw for f, v, raw in fields(b))
+    return b"".join(block(7, graph(v)) if f == 7 else raw for f, v, raw in fields(model)), count
+
+
 class Model:
     def __init__(self, path, threads, language="it"):
-        o = ort.SessionOptions()
-        o.intra_op_num_threads = threads
-        self.enc = ort.InferenceSession(os.path.join(path, "encoder_model_q4.onnx"), o, providers=["CPUExecutionProvider"])
-        self.dec = ort.InferenceSession(os.path.join(path, "decoder_model_merged_q4.onnx"), o, providers=["CPUExecutionProvider"])
+        def load(name):
+            with open(os.path.join(path, name), "rb") as f:
+                model, count = int8(f.read())
+            o = ort.SessionOptions()
+            o.intra_op_num_threads = threads
+            o.add_session_config_entry("session.model_external_initializers_file_folder_path", os.path.abspath(path))
+            log.debug("%s: %d moltiplicazioni a 8 bit", name, count)
+            return ort.InferenceSession(model, o, providers=["CPUExecutionProvider"])
+        self.enc, self.dec = load("encoder_model_q4.onnx"), load("decoder_model_merged_q4.onnx")
+        self.job = None                                           # RunOptions della trascrizione in corso, per interromperla
         self.tok = Tokenizer.from_file(os.path.join(path, "tokenizer.json"))
         self.prompt = PROMPT[language]
         self.outs = [i.name for i in self.dec.get_outputs()]
@@ -204,7 +262,7 @@ class Model:
     def step(self, hidden, ids, past=None):
         """(logaritmi delle probabilità del prossimo token, memoria del decoder)"""
         past = past or self.empty
-        r = dict(zip(self.outs, self.dec.run(None, {"input_ids": np.array([ids], np.int64), "encoder_hidden_states": hidden, **past})))
+        r = dict(zip(self.outs, self.dec.run(None, {"input_ids": np.array([ids], np.int64), "encoder_hidden_states": hidden, **past}, self.job)))
         z = r["logits"][0, -1].astype(np.float64)
         z -= z.max()
         new = {}
@@ -254,14 +312,15 @@ class Recognizer:
         self.model, self.bias = model, bias
         self.lock = asyncio.Lock()                                # una frase alla volta: usa già tutti i core
 
-    def run(self, pcm: bytes) -> str:
+    def run(self, pcm: bytes, job=None) -> str:
+        self.model.job = job
         x = np.frombuffer(pcm[:len(pcm) // 2 * 2], "<i2").astype(np.float32) / 32768
         loud = np.flatnonzero(x)                                  # via il silenzio digitale (hassmic comincia con 0,8 s): con la TV
                                                                   # accesa dimezzava le frasi capite
         x = x[loud[0]:loud[-1] + 1][:MAX_S * 16000] if len(loud) else x[:0]
         if len(x) < 4800:                                         # meno di 0,3 s
             return ""
-        hidden = self.model.enc.run(["last_hidden_state"], {"input_features": features(x)})[0]
+        hidden = self.model.enc.run(["last_hidden_state"], {"input_features": features(x)}, job)[0]
         start = self.model.step(hidden, self.model.prompt)
         limit = 12 + int(len(x) / 16000 * 8)
         text, score, n = self.model.greedy(hidden, start, limit)
@@ -274,13 +333,20 @@ class Recognizer:
 
     async def transcribe(self, pcm: bytes) -> str:
         async with self.lock:
-            return await asyncio.to_thread(self.run, pcm)
+            job = ort.RunOptions()
+            work = asyncio.get_running_loop().run_in_executor(None, self.run, pcm, job)
+            try:
+                return await asyncio.shield(work)
+            except asyncio.CancelledError:                        # non serve più: il motore si libera subito per la prossima
+                job.terminate = True
+                await asyncio.gather(work, return_exceptions=True)
+                raise
 
 
 class Handler(AsyncEventHandler):
     def __init__(self, rec, *a, **k):
         super().__init__(*a, **k)
-        self.rec, self.pcm = rec, bytearray()
+        self.rec, self.pcm, self.work = rec, bytearray(), None
         self.conv = AudioChunkConverter(rate=16000, width=2, channels=1)
 
     async def handle_event(self, ev: Event) -> bool:
@@ -294,17 +360,25 @@ class Handler(AsyncEventHandler):
         elif AudioChunk.is_type(ev.type):
             self.pcm += self.conv.convert(AudioChunk.from_event(ev)).audio
         elif AudioStop.is_type(ev.type):
-            t = time.monotonic()
-            try:
-                text = await self.rec.transcribe(bytes(self.pcm))
-            except Exception as e:                               # noqa: BLE001
-                log.exception("trascrizione non riuscita")
-                await self.write_event(Error(text=str(e)).event())
-                return False
-            log.info("%.1f s di audio in %.1f s: %s", len(self.pcm) / 32000, time.monotonic() - t, text)
-            await self.write_event(Transcript(text=text, language="it").event())
-            return False
+            self.work = asyncio.get_running_loop().create_task(self.answer(bytes(self.pcm)))
         return True
+
+    async def answer(self, pcm):
+        t = time.monotonic()
+        try:
+            text = await self.rec.transcribe(pcm)
+            log.info("%.1f s di audio in %.2f s: %s", len(pcm) / 32000, time.monotonic() - t, text)
+            await self.write_event(Transcript(text=text, language="it").event())
+        except OSError:                                           # chi ha chiesto è andato via
+            pass
+        except Exception as e:                                    # noqa: BLE001
+            log.exception("trascrizione non riuscita")
+            await self.write_event(Error(text=str(e)).event())
+
+    async def disconnect(self):
+        if self.work is not None and not self.work.done():        # hai ripreso a parlare: la trascrizione anticipata non serve
+            self.work.cancel()
+            log.info("%.1f s di audio: interrotta", len(self.pcm) / 32000)
 
 
 async def main():

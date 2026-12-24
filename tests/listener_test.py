@@ -31,6 +31,43 @@ async def listen(voice, tail):
     return len(pcm or b"") / 32000, (len(y) - left) / 32000 - 1 - len(voice) / 16000, lis.ended
 
 
+async def early():
+    """Trascrizione anticipata: una pausa a metà frase la butta, e alla fine il testo c'è già, dello stesso audio."""
+    calls = []
+
+    async def hear(pcm):
+        calls.append([pcm, "in corso"])
+        me = calls[-1]
+        try:
+            await asyncio.sleep(0.2)
+        except asyncio.CancelledError:
+            me[1] = "interrotta"
+            raise
+        me[1] = "finita"
+        return "ciao", "ciao"
+    real, speech.hear, c.STT_EARLY = speech.hear, hear, True
+    cut = int(1.2 * 16000)
+    y = np.concatenate([hum[:16000], x[:cut] + np.resize(hum, cut), hum[:8000], x[cut:] + np.resize(hum, len(x) - cut), hum[:32000]])
+    y, lis = y.astype("<i2").tobytes(), speech.Listener()
+
+    async def mic():                                             # un po' più veloce del vero
+        for i in range(0, len(y), 1024):
+            lis.feed(y[i:i + 1024])
+            await asyncio.sleep(0.016)
+    feeding = asyncio.create_task(mic())
+    pcm, _ = await lis.result()
+    before = asyncio.get_running_loop().time()
+    text = await lis.hear(pcm)
+    waited = asyncio.get_running_loop().time() - before
+    feeding.cancel()
+    lis.close()
+    speech.hear, c.STT_EARLY = real, False
+    states = [s for _, s in calls]
+    ok = states == ["interrotta"] * (len(states) - 1) + ["finita"] and len(states) >= 2 and calls[-1][0] == pcm and text[0] == "ciao" and waited < 0.1
+    print("ok  " if ok else "FAIL", f"anticipata: {states}, attesa dopo la chiusura {waited:.2f} s")
+    return not ok
+
+
 async def main():
     noise = rng.normal(size=len(x))                              # fruscio con il ritmo della voce, senza tono: un sussurro
     whisper = noise * np.convolve(np.abs(x), np.ones(400) / 400, "same") * 1.5
@@ -41,6 +78,6 @@ async def main():
         ok = (abs(got - len(x) / 16000) < 0.7 and late < c.SILENCE_MS / 1000 + 0.3 and not ended) if want else got == 0
         bad += not ok
         print("ok  " if ok else "FAIL", f"{name}: {got:.1f} s su {len(voice) / 16000:.1f}, chiuso {late:.1f} s dopo")
-    return bad
+    return bad + await early()
 
 sys.exit(bool(asyncio.run(main())))

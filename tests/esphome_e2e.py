@@ -134,7 +134,7 @@ async def phase_a():
             hooks.append((await reader.readexactly(n)).decode(errors="replace"))
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"); await writer.drain(); writer.close()
         hook_srv = await asyncio.start_server(hook, "127.0.0.1", 18199)
-        s.start_fakes(); s.start_echo(); await asyncio.sleep(1.5); s.start_bridge(EVENT_WEBHOOK="http://127.0.0.1:18199/hook", SAVE_AUDIO="1")
+        s.start_fakes(); s.start_echo(); await asyncio.sleep(1.5); s.start_bridge(EVENT_WEBHOOK="http://127.0.0.1:18199/hook", SAVE_AUDIO="1", STT_EARLY="1")
         ok = await wait_for(lambda: "collegato a \"Echo Dot\"" in read(s.bridge_log))
         check(ok, "il bridge si collega all'Echo")
         check("chiave di cifratura impostata" in read(s.bridge_log) and "cifrato: sì" in read(s.bridge_log),
@@ -238,7 +238,8 @@ async def phase_a2():
     print("== A2. domanda non in fondo e rumore prima della risposta: l'Echo continua ad ascoltare")
     s = Setup(16975, 18128, whisper_model=False)
     try:
-        s.start_fakes(FAKE_NOISE="1"); s.start_echo(); await asyncio.sleep(1.5); s.start_bridge()
+        s.start_fakes(FAKE_NOISE="1"); s.start_echo(); await asyncio.sleep(1.5)
+        s.start_bridge(STT_EARLY="0")                    # l'STT finto conta le richieste: una interrotta sposterebbe quella vuota
         check(await wait_for(lambda: "collegato a \"Echo Dot\"" in read(s.bridge_log)), "collegato")
         s.wake()
         check(await wait_for(lambda: "fine risposta (3 frasi, riascolta)" in read(s.bridge_log), 25), "domanda seguita da un'altra frase: riascolta")

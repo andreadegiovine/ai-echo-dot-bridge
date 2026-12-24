@@ -9,6 +9,10 @@ import re
 import time
 import wave
 
+# Silero VAD (OpenMP) usa 4 thread per 0,1 ms di lavoro ogni 32 ms, e chi aspetta tiene occupati i core: il motore vocale,
+# che trascrive intanto, ci metteva il doppio. Va impostato prima di caricarlo.
+os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+
 import httpx
 import numpy as np
 from num2words import num2words
@@ -27,6 +31,7 @@ log = logging.getLogger("echo-bridge")
 RATE, WIDTH, CH = 16000, 2, 1
 FRAME, FRAME_S = 512 * WIDTH, 0.032                             # blocco di Silero VAD
 PRE_ROLL, POST_ROLL = 4800 * WIDTH, 4000 * WIDTH                 # 0,3 s prima e 0,25 s dopo la voce
+PAUSE = -(-POST_ROLL // FRAME)                                   # blocchi di silenzio dopo cui l'audio da trascrivere c'è tutto
 SENTENCE_END = re.compile(r"(.+?[.!?;:…])(\s+|$)|(.+?)\n+", re.S)
 END_OF_STREAM = object()
 
@@ -89,7 +94,9 @@ def whisper_gain():
 
 class Listener:
     """Ascolta il microfono finché hai finito di parlare. feed() con i blocchi audio, end() se l'Echo dice che hai
-    finito (fine richiesta sentita sull'Echo), poi await result() -> (pcm o None, quota di parlato con tono)."""
+    finito (fine richiesta sentita sull'Echo), poi await result() -> (pcm o None, quota di parlato con tono) e
+    await hear(pcm). Con STT_EARLY la trascrizione comincia già alla prima pausa: se non dici altro l'audio è lo stesso, e
+    quando la frase è chiusa il testo è pronto o quasi; se riprendi a parlare viene buttata. close() alla fine."""
 
     def __init__(self, no_speech_s=None):
         self.no_speech_s = c.NO_SPEECH_S if no_speech_s is None else no_speech_s
@@ -100,12 +107,39 @@ class Listener:
         self.pending = b""
         self.q = asyncio.Queue()
         self.on_speech = None                                    # callback al primo parlato (STT_VAD_START)
+        self.early = None                                        # (audio, task) della trascrizione anticipata
 
     def feed(self, data: bytes):
         self.q.put_nowait(data)
 
     def end(self):
         self.q.put_nowait(END_OF_STREAM)
+
+    def close(self):
+        if self.early:
+            self.early[1].cancel()
+            self.early = None
+
+    def _guess(self, pcm):
+        self.close()
+        task = asyncio.get_running_loop().create_task(hear(pcm))
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())     # se fallisce ci riprova hear()
+        self.early = (pcm, task)
+
+    async def hear(self, pcm):
+        """Come speech.hear(), ma se la trascrizione anticipata era di questo audio aspetta quella."""
+        if c.SAVE_AUDIO > 0:
+            save_audio(pcm)
+        early, self.early = self.early, None
+        if early:
+            try:
+                if early[0] == pcm:
+                    return await early[1]
+            except (OSError, RuntimeError):
+                pass
+            finally:
+                early[1].cancel()
+        return await hear(pcm)
 
     async def result(self):
         audio = bytearray(self.pending)
@@ -168,6 +202,7 @@ class Listener:
                         speech_frames += 1
                         tonal_frames += is_voiced(frame)
                     run, silence, last, loud = run + 1, 0, used, max(loud, power)
+                    self.close()                                 # la frase continua
                     if run >= 4 and not speech:                  # 130 ms di voce: stai parlando
                         speech, start = True, time.monotonic()  # MAX_REQUEST_S vale da quando cominci
                         first = maybe
@@ -178,6 +213,8 @@ class Listener:
                     silence += 1
                     if speech and silence * FRAME_S * 1000 >= c.SILENCE_MS:
                         return done()
+                    if speech and silence == PAUSE and c.STT_EARLY:
+                        self._guess(done()[0])
                     if not speech:
                         loud = 0.0
                         strong = whispered()
@@ -263,8 +300,6 @@ def is_stop(text: str) -> bool:
 
 
 async def transcribe(pcm: bytes) -> str:
-    if c.SAVE_AUDIO > 0:
-        save_audio(pcm)
     return await _transcribe(c.STT_URI, pcm)
 
 

@@ -577,7 +577,8 @@ Assistant) non compaiono. Se manca, il motivo è nel log: `niente copertina da �
 
 #### Cohere Transcribe 2 con le frasi di casa (consigliato)
 
-[`stt_cohere.py`](echobridge/stt_cohere.py), tutto locale su CPU: 2,3 GB da scaricare, 2,4 GB di RAM, 0,5–1,5 s a frase su 4 core AVX2.
+[`stt_cohere.py`](echobridge/stt_cohere.py), tutto locale su CPU: 2,3 GB da scaricare, 2,7 GB di RAM. Su 4 core AVX2 il testo è pronto
+in media 1,1 s dopo che hai finito di parlare (0,8–1,7), compresi gli 0,8 s di silenzio che chiudono la frase.
 Come fanno gli assistenti commerciali, non si ferma alla prima trascrizione: se non è sicura ne cerca altre, e quelle che
 corrispondono a ciò che si dice in casa partono con un piccolo vantaggio. "Che ho reso?" diventa "Che ore sono?", mentre una
 frase davvero diversa resta com'è.
@@ -603,6 +604,11 @@ richieste mai fatte), Qwen3-Omni 30B-A3B 3. Conviene tenere separati riconoscime
 La fine della frase è riconosciuta da una rete neurale (Silero): il ronzio della stanza non allunga più la richiesta, e
 nemmeno chi parla più piano di te di almeno `VAD_RANGE_DB` (8 dB; la TV a volume normale). Con la TV forte quanto te non
 basta: abbassala all'ascolto con `EVENT_WEBHOOK`, o prova **Voice › Requests › End of request** nella pagina dell'Echo.
+
+Con `STT=cohere` la trascrizione comincia già alla prima pausa, mentre il bridge aspetta di capire se hai finito: se riprendi a
+parlare la interrompe e ricomincia. Con gli altri motori è spenta, perché non si possono interrompere e ti farebbero
+aspettare; `STT_EARLY=1` o `0` in `echo-bridge.env` forza la scelta. Così `SILENCE_MS` è diventata la parte più lunga
+dell'attesa: 600 toglie altri 0,2 s alle frasi semplici, ma chi fa pause mentre parla può essere interrotto.
 
 #### Altri motori
 
