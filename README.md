@@ -57,7 +57,8 @@ come eventi e webhook, sveglie (anche ricorrenti), promemoria (anche con "non di
 riavvio, notifiche, annunci e timer a tutti gli Echo, timer per spegnere la musica, modalità notte, due Echo che
 entrano nella stessa rete di arbitraggio, agente lento oltre i 30 s, musica da una
 sorgente Opus come quelle di YouTube via Sendspin (abbinamento automatico e salvato, musica abbassata e mai interrotta
-durante "Alexa" e gli annunci, "Alexa, stop", tasto azione, fine del brano, errore) e nel ripiego dal media player
+durante "Alexa" e gli annunci, "Alexa, stop", tasto azione, fine del brano, errore; con lo schermo anche titolo, copertina,
+barra del tempo, spostamento e volume dal touch) e nel ripiego dal media player
 (pausa e ripresa), attraverso gli strumenti MCP e l'API REST. In modalità Wyoming: voce, sussurro stimato, agente lento. Su un Echo vero, uno
 Show 8 di 1ª generazione, sono provate le richieste vocali e le risposte: il resto solo sul simulatore.
 
@@ -507,6 +508,17 @@ Perché passare dal bridge e non dare l'URL all'Echo direttamente:
   riprende dal punto in cui era.
 - **"Spegni la musica tra mezz'ora":** l'azione `sleep` la abbassa piano e la ferma, poi riporta il volume com'era.
 
+**Sugli Echo con lo schermo** (Echo Show) la pagina musica può mostrare copertina, titolo, artista, album e la barra del
+tempo, che si può trascinare. Servono due cose:
+
+1. **Il tool manda i dati del brano** insieme all'URL: `artist`, `album`, `duration`, `image`
+   ([campi](REQUESTS.md#musica)). Senza, si vede solo il titolo.
+2. **La pagina si apre da sola solo se lo attivi**, perché di base è spenta: nella pagina impostazioni dell'Echo, **Screen ›
+   Music on the screen while it plays › In place of the home app too**. Se la voce manca, aggiorna hassmic.
+
+La copertina la scarica il bridge, solo da indirizzi pubblici di internet: quelle su server di casa (Plex, Navidrome, Home
+Assistant) non compaiono. Se manca, il motivo è nel log: `niente copertina da …`. Gli Echo senza schermo non cambiano.
+
 ### D3. Sveglie, promemoria, notifiche, modalità notte
 
 - **Sveglie** ("svegliami alle 7 nei giorni feriali") e **promemoria** ("ricordami alle 18 di chiamare Marco") li
@@ -756,7 +768,7 @@ STT, TTS e agente finti ([`tests/fakes.py`](tests/fakes.py)) e simula "Alexa" e 
 ```bash
 sudo apt-get install -y build-essential libopus-dev zlib1g-dev espeak-ng python3-venv
 git clone https://github.com/Gamer92000/echo-dot-assist.git /tmp/echo-dot-assist
-make -C /tmp/echo-dot-assist build/hassmic-host
+make -C /tmp/echo-dot-assist build/hassmic-host build/hassmic-host-screen     # il secondo ha lo schermo
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 bash tests/ci.sh /tmp/echo-dot-assist/build/hassmic-host .venv            # modalità Wyoming
 espeak-ng -v it -w voce.wav "Alexa, accendi la luce del soggiorno e dimmi che tempo fa domani"

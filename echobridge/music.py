@@ -11,6 +11,7 @@ che arriva mentre suona viene scartato. Il bridge quindi:
 import asyncio
 import json
 import logging
+import math
 import os
 import time
 
@@ -21,6 +22,19 @@ from . import config as c
 
 log = logging.getLogger("echo-bridge")
 IDLE_STATES = {api.MediaPlayerState.IDLE, api.MediaPlayerState.OFF, api.MediaPlayerState.NONE}
+
+
+def track_info(b):
+    """I dati facoltativi del brano per lo schermo dell'Echo: artist, album, image, duration (secondi). Quelli mancanti
+    o non validi non ci sono: non devono mai impedire di suonare."""
+    info = {k: b[k].strip() for k in ("artist", "album", "image") if isinstance(b.get(k), str) and b[k].strip()}
+    try:
+        seconds = float(b.get("duration") or 0)
+    except (TypeError, ValueError):
+        seconds = 0
+    if math.isfinite(seconds) and seconds > 0:
+        info["duration"] = seconds
+    return info
 
 
 class Saved:
@@ -63,7 +77,7 @@ class Music:
     def __init__(self, echo):
         self.echo = echo
         self.saved = Saved(echo.label)
-        self.session = self.saved.load()     # dict: url, headers, title, live, position
+        self.session = self.saved.load()     # dict: url, headers, title, live, position; se ci sono, anche i dati di track_info
         self.paused_by = "restart" if self.session else None     # echo | tool | restart
         self.reason = None           # perché è idle: finished | error | stopped (None: niente da quando è partito)
         self.stream = None
@@ -83,7 +97,8 @@ class Music:
         s = self.session
         state = "playing" if self.playing else ("interrupted" if self.interrupted else "paused")
         return {"state": state, **({"paused_by": self.paused_by} if state == "paused" else {}),
-                "title": s["title"], "url": s["url"], "position": round(self._position()), "live": s["live"], "backend": "url"}
+                "title": s["title"], "url": s["url"], **track_info(s), "position": round(self._position()), "live": s["live"],
+                "backend": "url"}
 
     def _position(self):
         s = self.session
@@ -91,9 +106,10 @@ class Music:
 
     # ------------------------------------------------------------ comandi (tool, API)
 
-    def play(self, url, title="", headers=None, seek=0.0, live=False):
+    def play(self, url, title="", headers=None, seek=0.0, live=False, info=None):
         self._halt(stop_echo=self.playing)
-        self.session = {"url": url, "title": title or url, "headers": headers or {}, "live": live, "position": float(seek)}
+        self.session = {"url": url, "title": title or url, "headers": headers or {}, "live": live, "position": float(seek),
+                        **(info or {})}
         if self.echo.busy():
             self.interrupted = True              # l'agente sta ancora rispondendo: parte a risposta finita
             log.info("%s: musica \"%s\" in coda, parte dopo la risposta", self.echo.name, self.session["title"])

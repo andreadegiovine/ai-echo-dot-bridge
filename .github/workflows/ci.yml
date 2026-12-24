@@ -33,18 +33,20 @@ jobs:
         id: cache-hassmic
         uses: actions/cache@v4
         with:
-          path: hassmic-host
-          key: hassmic-host-${{ env.HASSMIC_REF }}-ubuntu-24.04
+          path: |
+            hassmic-host
+            hassmic-host-screen
+          key: hassmic-host-screen-${{ env.HASSMIC_REF }}-ubuntu-24.04
 
-      - name: Compila il simulatore hassmic (build/hassmic-host)
+      - name: Compila il simulatore hassmic, senza e con lo schermo
         if: steps.cache-hassmic.outputs.cache-hit != 'true'
         run: |
           git init upstream && cd upstream
           git remote add origin "$HASSMIC_REPO"
           git fetch --depth 1 origin "$HASSMIC_REF"
           git checkout --quiet FETCH_HEAD
-          make -j"$(nproc)" build/hassmic-host
-          cp build/hassmic-host ../hassmic-host
+          make -j"$(nproc)" build/hassmic-host build/hassmic-host-screen
+          cp build/hassmic-host build/hassmic-host-screen ..
 
       - name: Ambiente Python
         run: |
@@ -65,6 +67,7 @@ jobs:
           .venv/bin/python tests/stt_qwen_test.py
           .venv/bin/python tests/stt_cohere_test.py
           .venv/bin/python tests/hear_test.py
+          .venv/bin/python tests/cover_test.py
           ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/wake_pause_test.py
 
       - name: Test end-to-end (modalità Wyoming)

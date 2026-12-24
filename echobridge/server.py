@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from . import audio, config as c
 from .hub import Hub
+from .music import track_info
 
 log = logging.getLogger("echo-bridge")
 
@@ -106,7 +107,8 @@ def op_music(hub, b):
 
     def run(e):
         if action == "play":
-            st = e.music.play(b["url"], b.get("title", ""), b.get("headers"), float(b.get("seek", 0)), bool(b.get("live")))
+            st = e.music.play(b["url"], b.get("title", ""), b.get("headers"), float(b.get("seek", 0)), bool(b.get("live")),
+                              track_info(b))
         elif action in ("pause", "resume", "stop"):
             st = e.media(command=action)
         elif action == "sleep":

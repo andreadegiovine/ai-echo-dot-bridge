@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Test end-to-end della modalità ESPHome: build/hassmic-host (Echo simulato, -P esphome) <-> echobridge <-> server
-finti (tests/fakes.py), più il server MCP del bridge. Uso: esphome_e2e.py <hassmic-host> <wav voce>"""
+finti (tests/fakes.py), più il server MCP del bridge. Uso: esphome_e2e.py <hassmic-host> <wav voce>
+La fase I usa il simulatore con lo schermo: <hassmic-host>-screen, compilato con make build/hassmic-host-screen."""
 import asyncio, os, shutil, signal, subprocess, sys, tempfile, time, wave
 
 import numpy as np
@@ -74,19 +75,19 @@ class Setup:
         import struct
         os.write(self.keypad, struct.pack("llHHi", 0, 0, 1, code, value))
 
-    def start_echo(self, name="Echo Dot", extra=(), env=None):
-        self.procs["echo"] = subprocess.Popen([HOST_BIN, "-P", "esphome", "-p", str(self.port), "-n", name, "-W", "0", "-b", self.keys, *extra],
+    def start_echo(self, name="Echo Dot", extra=(), env=None, host=HOST_BIN):
+        self.procs["echo"] = subprocess.Popen([host, "-P", "esphome", "-p", str(self.port), "-n", name, "-W", "0", "-b", self.keys, *extra],
                                               env={**self.echo_env, **(env or {})}, stderr=open(self.echo_log, "a"))
 
     def start_fakes(self, slow=0, **env):
         self.procs["fakes"] = subprocess.Popen([sys.executable, os.path.join(HERE, "fakes.py"), self.fakes_log, str(slow), "followup"], env={**os.environ, **env},
                                                stderr=subprocess.DEVNULL)
 
-    def start_bridge(self, hosts=None, **extra):
+    def start_bridge(self, hosts=None, run=("-m", "echobridge"), **extra):
         env = dict(os.environ, ECHO_HOSTS=hosts or f"127.0.0.1:{self.port}", STATE_DIR=os.path.join(self.dir, "bridge-state"),
                    HTTP_PORT=str(self.http_port), HTTP_HOST="127.0.0.1", PUBLIC_HOST="127.0.0.1",
                    LLM_URL="http://127.0.0.1:18080/v1/chat/completions", TIMEZONE="Europe/Rome", **extra)
-        self.procs["bridge"] = subprocess.Popen([sys.executable, "-m", "echobridge"], cwd=ROOT, env=env,
+        self.procs["bridge"] = subprocess.Popen([sys.executable, *run], cwd=ROOT, env=env,
                                                 stderr=open(self.bridge_log, "a"))
 
     def stop(self, name):
@@ -348,8 +349,9 @@ async def phase_e():
         s.start_fakes(); s.start_echo(); await asyncio.sleep(1.5)
         s.start_bridge(FOLLOWUP="0", SENDSPIN="0", EVENT_WEBHOOK="http://127.0.0.1:18311/hook")
         check(await wait_for(lambda: "collegato a" in blog()), "collegato")
-        st = api({"url": "http://127.0.0.1:18310/song.webm", "title": "Canzone", "headers": {"X-Test": "yt"}})
-        check(st.get("state") == "playing", f"play: {st}")
+        st = api({"url": "http://127.0.0.1:18310/song.webm", "title": "Canzone", "headers": {"X-Test": "yt"},
+                  "artist": "Artista", "duration": "boh"})
+        check(st.get("state") == "playing" and st.get("artist") == "Artista" and "duration" not in st, f"play: {st}")
         check(await wait_for(lambda: "media: MP3 44100 Hz x2" in elog(), 10), "l'Echo suona l'MP3 convertito dal bridge (sorgente Opus)")
         check(seen and seen[0] == "yt", f"gli headers della sorgente arrivano a ffmpeg: {seen}")
 
@@ -668,6 +670,162 @@ async def phase_h():
         shutil.rmtree(s.dir, ignore_errors=True)
 
 
+async def phase_i():
+    print("== I. lo schermo: titolo, copertina, barra del tempo e spostamento, con hassmic che ha lo schermo")
+    import http.server, io, json as js, re, threading, urllib.request
+    from PIL import Image
+    colors = {"rossa": (200, 30, 30), "verde": (30, 170, 40), "blu": (30, 40, 200)}
+    www = tempfile.mkdtemp()
+    for name, secs in (("song.webm", 60), ("short.webm", 3)):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"sine=frequency=330:duration={secs}",
+                        "-ac", "2", "-c:a", "libopus", "-b:a", "96k", os.path.join(www, name)], check=True)
+    class H(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k): super().__init__(*a, directory=www, **k)
+        def log_message(self, *a): pass
+        def do_GET(self):
+            name = self.path.strip("/").split(".")[0]
+            if name.startswith("tardi-"):
+                time.sleep(4); name = name[6:]
+            if name in colors:                           # 16:9 come le miniature di YouTube, con i bordi gialli da tagliare
+                im = Image.new("RGB", (640, 360), (240, 220, 0)); im.paste(colors[name], (140, 0, 500, 360))
+                b = io.BytesIO(); im.save(b, "PNG"); b = b.getvalue()
+            elif name == "enorme":
+                b = b"x" * 6_000_000
+            else:
+                return super().do_GET()
+            try:
+                self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            except OSError:
+                pass
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 18330), H)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    s = Setup(16987, 18194, False)
+    ui, fifo = os.path.join(s.dir, "ui.log"), os.path.join(s.dir, "ui.fifo"); os.mkfifo(fifo)
+    runner = os.path.join(s.dir, "ui.sh")
+    open(runner, "w").write(f"#!/bin/sh\nexec {sys.executable} {HERE}/fake_ui.py {ui} {fifo}\n"); os.chmod(runner, 0o755)
+    def api(path, body=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{s.http_port}{path}", data=js.dumps(body).encode() if body else None,
+                                     headers={"Content-Type": "application/json"})
+        return js.loads(urllib.request.urlopen(req, timeout=60).read())
+    def said():                                          # quello che hassmic ha detto all'interfaccia dello schermo
+        b, out, i = open(ui, "rb").read() if os.path.exists(ui) else b"", [], 0
+        while (j := b.find(b"\n", i)) >= 0:
+            line = b[i:j].decode("utf-8", "replace"); i = j + 1
+            if m := re.fullmatch(r"(art|band) (\d+)", line):
+                n = int(m[2]) * (4 if m[1] == "band" else 1)
+                line = (m[1], b[i:i + n]); i += n
+            out.append(line)
+        return out
+    def last(kind):
+        return next((l for l in reversed(said()) if (l[0] if isinstance(l, tuple) else l.split(" ")[0]) == kind), None)
+    title = lambda: (last("mt") or "mt ")[3:].split("\t")
+    bar = lambda: [int(x) for x in (last("mp") or "mp 0 0 0 0").split(" ")[1:]]        # stato, posizione, durata, velocità
+    def cover():                                         # il colore al centro e quello in alto a sinistra, None se non c'è
+        a = last("art")
+        if not a or not a[1]:
+            return None
+        im = Image.open(io.BytesIO(a[1])).convert("RGB"); near = lambda p: next((n for n, c in colors.items() if max(abs(x - y) for x, y in zip(p, c)) < 25), p)
+        return im.size, near(im.getpixel((200, 200))), near(im.getpixel((5, 5)))
+    def touch(cmd):
+        with open(fifo, "w") as q: q.write(f"cmd {cmd}\n")
+    whole = lambda name: ((400, 400), name, name)
+    src = "http://127.0.0.1:18330/"
+    song = {"url": src + "song.webm", "title": "Canzone", "artist": "Artista", "album": "Disco", "duration": 60}
+    blog = lambda: read(s.bridge_log)
+    local = "import runpy, echobridge.cover as k; f = k.public; k.public = lambda ip: ip == '127.0.0.1' or f(ip); runpy.run_module('echobridge', run_name='__main__')"
+    br = dict(run=("-c", local), FOLLOWUP="0", SENDSPIN_ECHO_PORT="16988", SENDSPIN_SERVER_PORT="18937")      # le copertine del test sono su 127.0.0.1
+    try:
+        s.start_fakes()
+        s.start_echo("Echo Show", ("-z", "16988"), {"HASSMIC_MUSIC": os.path.join(s.dir, "music.raw"), "HASSMIC_OUTPUT_LATENCY_MS": "0",
+                                                    "HASSMIC_SCREEN": runner}, HOST_BIN + "-screen")
+        await asyncio.sleep(1.5); s.start_bridge(**br)
+        check(await wait_for(lambda: "lettore Sendspin abbinato" in blog(), 25), "Echo con lo schermo abbinato")
+        st = api("/api/music", {**song, "image": src + "rossa.png"})
+        check(all(st.get(k) == v for k, v in (("artist", "Artista"), ("album", "Disco"), ("duration", 60), ("image", src + "rossa.png"))), f"lo stato ha i campi nuovi: {st}")
+        check(await wait_for(lambda: title() == ["Canzone", "Artista", "Disco"], 10), f"titolo, artista, album: {title()}")
+        check(await wait_for(lambda: bar()[0] == 1 and bar()[2:] == [60000, 1000] and bar()[1] < 1500, 5), f"la barra parte dall'inizio: {bar()}")
+        check(await wait_for(lambda: cover() == whole("rossa"), 8), f"copertina 400x400 dal centro, senza bordi: {cover()}")
+        check("seek" in last("mc") and "next" not in last("mc") and "previous" not in last("mc"), f"comandi: {last('mc')}")
+
+        await asyncio.sleep(3); touch("pause")
+        check(await wait_for(lambda: api("/api/music")["state"] == "paused", 5), "pausa dallo schermo")
+        await asyncio.sleep(1.5); p = api("/api/music")["position"]
+        check(bar()[0] == 2 and abs(bar()[1] / 1000 - p) < 1.1 and p >= 2, f"in pausa la barra resta dov'è, e per l'Echo non è finita: {bar()}, {p} s")
+        touch("seek 30000")
+        check(await wait_for(lambda: bar()[:2] == [2, 30000], 5) and api("/api/music")["position"] == 30 and api("/api/music")["state"] == "paused",
+              f"spostata in pausa: resta in pausa a 30 s: {bar()}")
+        touch("play")
+        check(await wait_for(lambda: bar()[0] == 1 and 29000 <= bar()[1] <= 32000, 10), f"riprende da lì: {bar()}")
+        await asyncio.sleep(1); n = len(said()); touch("seek 45000")
+        check(await wait_for(lambda: bar()[0] == 1 and 44000 <= bar()[1] <= 47000, 10), f"spostata mentre suona: {bar()}")
+        jumped = [l for l in said()[n:] if isinstance(l, str) and l.startswith("mp ") and not 29000 <= int(l.split(" ")[2]) <= 47000]
+        check(not jumped, f"senza tornare a zero: {jumped}")
+        check(44 <= api("/api/music")["position"] <= 48 and cover() == whole("rossa"), "posizione giusta nello stato, copertina ancora lì")
+        for ms in (10000, 20000, 15000): touch(f"seek {ms}"); await asyncio.sleep(0.15)
+        check(await wait_for(lambda: bar()[0] == 1 and 14000 <= bar()[1] <= 17000, 10), f"più spostamenti di fila: vale l'ultimo: {bar()}")
+
+        touch("volume 35")
+        check(await wait_for(lambda: api("/api/volume")["volume"] == 35, 5), f"volume dallo schermo uguale a /api/volume: {api('/api/volume')}")
+        api("/api/volume", {"level": 60})
+        check(await wait_for(lambda: last("mc").split(" ")[1] == "60", 5), f"e viceversa: {last('mc')}")
+
+        api("/api/music", {**song, "title": "Lenta", "image": src + "tardi-verde.png"})                  # arriva dopo 4 s
+        check(await wait_for(lambda: title()[0] == "Lenta" and bar()[0] == 1, 10), "brano nuovo: suona senza aspettare la copertina")
+        check(await wait_for(lambda: cover() is None, 3), "e quella di prima non resta")
+        n = len(said()); api("/api/music", {**song, "title": "Terza", "image": src + "blu.png"})
+        check(await wait_for(lambda: title()[0] == "Terza" and cover() == whole("blu"), 10), "la copertina del brano dopo")
+        await asyncio.sleep(5)
+        greens = [l for l in said()[n:] if l[0] == "art" and l[1] and Image.open(io.BytesIO(l[1])).convert("RGB").getpixel((200, 200))[1] > 120]
+        check(cover() == whole("blu") and not greens, "quella arrivata tardi è scartata")
+
+        for name, image, why in (("Manca", src + "manca.png", "HTTP 404"), ("Enorme", src + "enorme.png", "più di 5 MB"),
+                                 ("Privata", "http://192.168.1.1/x.png", "indirizzo non pubblico")):
+            api("/api/music", {**song, "title": name, "image": image})
+            check(await wait_for(lambda: title()[0] == name and why in blog(), 10) and cover() is None and api("/api/music")["state"] == "playing",
+                  f"copertina rifiutata ({why}): suona lo stesso")
+
+        api("/api/music", {"url": src + "song.webm", "title": "Radio", "live": True, "image": src + "rossa.png", "duration": 60})
+        check(await wait_for(lambda: title() == ["Radio", "", ""] and bar()[0] == 1 and bar()[1] < 500 and bar()[2] == 0, 10), f"radio: niente barra: {title()} {bar()}")
+        check(await wait_for(lambda: "seek" not in last("mc"), 5), "né spostamento")
+        check(await wait_for(lambda: cover() is not None, 8) and cover()[1] == "rossa" and cover()[2] not in colors, f"logo intero su sfondo neutro: {cover()}")
+        api("/api/music", {"action": "pause"}); await asyncio.sleep(1.5)
+        check(bar()[0] == 2, f"radio in pausa: non è finita: {bar()}")
+
+        api("/api/music", {"url": src + "song.webm", "title": "Vecchia richiesta"})
+        check(await wait_for(lambda: title() == ["Vecchia richiesta", "", ""] and bar()[0] == 1 and bar()[2] == 0, 10) and cover() is None,
+              f"solo url e title: {title()} {bar()}")
+        api("/api/music", {"action": "stop"})
+        check(await wait_for(lambda: title() == ["", "", ""], 2), "stop: schermo vuoto subito")
+
+        api("/api/music", {"url": src + "short.webm", "title": "Breve", "duration": 3, "image": src + "verde.png"})
+        check(await wait_for(lambda: "brano finito: Breve" in blog(), 15) and title()[0] == "Breve" and cover() == whole("verde"), "brano finito: per ora resta")
+        api("/api/music", {**song, "image": src + "blu.png"}); n = len(said()); await asyncio.sleep(3)
+        check(["", "", ""] not in [l[3:].split("\t") for l in said()[n:] if isinstance(l, str) and l.startswith("mt ")] and title()[0] == "Canzone",
+              "il brano dopo arriva senza schermo vuoto in mezzo")
+        touch("seek 60000")
+        check(await wait_for(lambda: api("/api/music")["state"] == "idle", 10) and api("/api/music")["reason"] == "finished", f"trascinata fino in fondo: finita, non errore: {api('/api/music')}")
+        await asyncio.sleep(6); held = title()[0]
+        check(held == "Canzone" and await wait_for(lambda: title() == ["", "", ""] and cover() is None, 7), "senza altri brani lo schermo si svuota dopo 10 s")
+
+        api("/api/music", {**song, "seek": 20, "image": src + "rossa.png"})
+        check(await wait_for(lambda: bar()[0] == 1 and 19000 <= bar()[1] <= 22000, 10), f"play con seek: {bar()}")
+        api("/api/music", {"action": "pause"}); await asyncio.sleep(1); p = api("/api/music")["position"]
+        s.stop("bridge"); open(s.bridge_log, "w").close(); n = len(said()); s.start_bridge(**br)
+        check(await wait_for(lambda: "lettore Sendspin collegato" in blog(), 25), "riavvio del bridge")
+        new = lambda k: [l for l in said()[n:] if (l[0] if isinstance(l, tuple) else l.split(" ")[0]) == k]
+        check(await wait_for(lambda: new("mt") and title()[0] == "Canzone" and bar()[0] == 2 and abs(bar()[1] / 1000 - p) < 1.1 and new("art") and cover() == whole("rossa"), 8),
+              f"il brano in pausa torna sullo schermo: {title()} {bar()}")
+        touch("play")
+        check(await wait_for(lambda: api("/api/music")["state"] == "playing" and bar()[0] == 1, 10), "e si riprende dal touch")
+        check("Traceback" not in blog() and "ERROR" not in blog(), "nessun errore nel log")
+    finally:
+        s.close(); httpd.shutdown()
+        if FAILED:
+            print("--- bridge.log ---\n" + read(s.bridge_log)[-5000:]); print("--- echo ---\n" + read(s.echo_log)[-1500:])
+            print("--- schermo ---\n" + "\n".join(l for l in said()[-60:] if isinstance(l, str)))
+        shutil.rmtree(s.dir, ignore_errors=True); shutil.rmtree(www, ignore_errors=True)
+
+
 async def main():
     if os.environ.get("ONLY"):
         await globals()["phase_" + os.environ["ONLY"]]()
@@ -683,6 +841,7 @@ async def main():
     await phase_f()
     await phase_g()
     await phase_h()
+    await phase_i()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 

@@ -261,7 +261,7 @@ riprende.
 
 | `action` | Altri campi | Effetto |
 |---|---|---|
-| `play` (default se c'è `url`) | `url` (obbligatorio), `headers`, `title`, `seek`, `live` | riproduce; sostituisce il brano in corso |
+| `play` (default se c'è `url`) | `url` (obbligatorio), `headers`, `title`, `artist`, `album`, `duration`, `image`, `seek`, `live` | riproduce; sostituisce il brano in corso |
 | `pause` / `resume` / `stop` | | pausa, ripresa dal punto in cui era, stop |
 | `sleep` | `minutes` (0 annulla), `fade` (secondi, default 30) | si ferma tra N minuti, abbassandosi piano negli ultimi `fade` secondi, poi il volume torna com'era |
 | `status` | | stato |
@@ -271,13 +271,28 @@ riprende.
 - `seek`: da quale secondo partire.
 - `live: true`: radio e dirette, che non si possono riavvolgere.
 
-**Risposta.** `{"echo": "…", "state", "title", "url", "position", "live", "backend", "sleep"}`
+Per gli Echo con lo schermo, tutti facoltativi. Un valore non valido viene ignorato e la musica parte lo stesso.
+
+- `title`: solo il titolo, senza l'artista.
+- `artist`, `album`: testo.
+- `duration`: secondi. Senza, o con `live`, non ci sono barra del tempo e spostamento.
+- `image`: URL http o https della copertina, o del logo della radio. JPEG, PNG, WebP, AVIF, GIF, BMP o ICO (non SVG), fino
+  a 5 MB, solo da indirizzi pubblici di internet. Delle copertine si vede il quadrato centrale; con `live` l'immagine è un
+  logo e resta intera, su uno sfondo neutro.
+
+```json
+{"url": "https://…", "title": "Canzone", "artist": "Artista", "album": "Disco", "duration": 215, "image": "https://…/cover.jpg"}
+```
+
+**Risposta.** `{"echo": "…", "state", "title", "url", "artist", "album", "duration", "image", "position", "live", "backend", "sleep"}`
 
 - `state`: `playing`, `paused` o `idle`. Nel ripiego dal media player anche `interrupted`, cioè in pausa per voce o
   annuncio, e riprende da sola.
 - `paused_by`, quando è in pausa: `echo` ("Alexa, stop" o tasto), `tool`, oppure `restart` (il bridge si è riavviato).
 - `reason`, quando è `idle`: `finished`, `error`, `stopped`, oppure `null` se non ha suonato nulla da quando il bridge
   è partito.
+- `artist`, `album`, `duration`, `image`: solo se li hai mandati.
+- `position`: secondi. Cambia anche quando qualcuno trascina la barra sullo schermo.
 - `backend`: `sendspin` o `url`.
 - `sleep`: `null`, oppure `{"stops_at", "seconds_left", "fade_seconds"}`.
 
@@ -299,7 +314,8 @@ def cerca(ricerca: str, n: int = 15) -> list[dict]:
 def audio_url(video: str) -> dict:                       # al momento di suonarlo: gli URL di YouTube scadono
     with yt_dlp.YoutubeDL({"format": "bestaudio/best", "quiet": True, "noplaylist": True}) as ydl:
         info = ydl.extract_info(f"https://www.youtube.com/watch?v={video}", download=False)
-    return {"url": info["url"], "headers": info.get("http_headers", {})}
+    return {"url": info["url"], "headers": info.get("http_headers", {}), "duration": info.get("duration"),
+            "artist": info.get("artist") or info.get("uploader"), "album": info.get("album"), "image": info.get("thumbnail")}
 
 async def quale_echo(echo: str) -> str:                  # vuoto: l'Echo da cui stai parlando
     return (await bridge("/api/music", {"action": "status", "echo": echo}))["echo"]
@@ -367,6 +383,7 @@ lo permette: due strumenti simili lo confondono.
 | L'agente avvia la musica mentre sta ancora rispondendo | parte subito, abbassata finché la risposta non è finita | parte a risposta finita |
 | "Alexa, stop" | pausa, non riprende da sola | pausa, non riprende da sola |
 | Tasto azione | pausa; premuto di nuovo, riprende | nuova richiesta, come "Alexa" |
+| Trascini la barra sullo schermo | riparte da lì; in pausa resta in pausa; fino in fondo, il brano finisce | – |
 | Il brano finisce | `idle`, e al webhook l'evento `finished` | uguale |
 | La sorgente non si apre (URL scaduto, 403) | `idle`, e al webhook l'evento `error` | uguale |
 
@@ -379,6 +396,9 @@ lo permette: due strumenti simili lo confondono.
 - **URL di YouTube:** scadono dopo qualche ora e valgono solo per l'IP pubblico che li ha ricavati. Il tool e il
   bridge dietro lo stesso router vanno bene. Se il tool esce da un'altra connessione, per esempio una VPN, deve
   scaricare il file e servirlo sulla rete locale.
+- **Sullo schermo**, a brano finito titolo e copertina restano 10 secondi, così tra un brano e l'altro non si svuota. Con
+  `stop` spariscono subito. "Avanti" e "indietro" sullo schermo non ci sono ancora: la coda è nel tool.
+- **Lo strumento MCP `media`** non ha i campi per lo schermo: si mandano solo con `/api/music`.
 - **Music Assistant:** il lettore Sendspin dell'Echo accetta un solo server alla volta, il bridge o Music Assistant.
 - **Volume:** strumento MCP `set_volume`, oppure i tasti dell'Echo. Lo `sleep` riporta il volume com'era.
 
