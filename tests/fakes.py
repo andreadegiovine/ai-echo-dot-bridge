@@ -3,6 +3,7 @@
 import asyncio, json, os, sys
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
+from wyoming.info import Describe, Info
 from wyoming.server import AsyncEventHandler, AsyncServer
 from wyoming.tts import Synthesize
 
@@ -13,12 +14,18 @@ CALLS = [0]
 NOISE = os.environ.get("FAKE_NOISE") == "1"                 # la seconda trascrizione è vuota (rumore), la domanda non è in fondo
 HEARD = [0]
 RATE = int(os.environ.get("FAKE_RATE", 22050))               # frequenza della voce
+WRONG = os.environ.get("FAKE_WRONG", "")                     # chi non va: stt-hang, stt-die, tts-hang, tts-die, llm-400, llm-sse
 TOOL = float(os.environ.get("FAKE_TOOL", 0))                 # secondi di silenzio dopo "Cerco sul web.", come un tool lungo
 
 
 class Stt(AsyncEventHandler):
     n = 0
     async def handle_event(self, ev):
+        if Describe.is_type(ev.type):
+            await self.write_event(Info().event())
+        if AudioStop.is_type(ev.type) and WRONG.startswith("stt"):
+            await asyncio.sleep(300 if WRONG == "stt-hang" else 0)
+            return False
         if AudioChunk.is_type(ev.type):
             self.n += len(ev.payload)
         elif Transcribe.is_type(ev.type):
@@ -33,6 +40,11 @@ class Stt(AsyncEventHandler):
 
 class Tts(AsyncEventHandler):
     async def handle_event(self, ev):
+        if Describe.is_type(ev.type):
+            await self.write_event(Info().event())
+        if Synthesize.is_type(ev.type) and WRONG.startswith("tts"):
+            await asyncio.sleep(300 if WRONG == "tts-hang" else 0)
+            return False
         if Synthesize.is_type(ev.type):
             s = Synthesize.from_event(ev)
             LOG.write(f"tts: {s.text!r} voice={s.voice.name if s.voice else None}\n")
@@ -45,7 +57,11 @@ class Tts(AsyncEventHandler):
 
 
 async def llm(reader, writer):
-    head = await reader.readuntil(b"\r\n\r\n")
+    try:
+        head = await reader.readuntil(b"\r\n\r\n")
+    except asyncio.IncompleteReadError:                           # il controllo di /healthz: si collega e basta
+        writer.close()
+        return
     if head.startswith(b"DELETE"):
         LOG.write(f"llm: {head.split(b' HTTP')[0].decode()}\n")
         writer.write(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"); await writer.drain(); writer.close()
@@ -55,6 +71,10 @@ async def llm(reader, writer):
     body = json.loads(await reader.readexactly(length))
     LOG.write(f"llm: messages={json.dumps(body['messages'], ensure_ascii=False)} stream={body['stream']}\n")
     LOG.write(f"chat-id: {chat}\n")
+    if WRONG == "llm-400":
+        b = b'{"error":{"code":400,"message":"the request exceeds the available context size","type":"exceed_context_size_error"}}'
+        writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(b) + b); await writer.drain(); writer.close()
+        return
     writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
     try:
         await writer.drain()
@@ -63,6 +83,9 @@ async def llm(reader, writer):
         return
     except asyncio.TimeoutError:
         pass
+    if WRONG == "llm-sse":
+        writer.write(b'data: {"error":{"code":500,"message":"tool andato male"}}\n\n'); await writer.drain(); writer.close()
+        return
     if TOOL:
         writer.write(f"data: {json.dumps({'choices': [{'delta': {'content': 'Cerco sul web. '}}]})}\n\n".encode())
         await writer.drain()

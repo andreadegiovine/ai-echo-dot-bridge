@@ -88,6 +88,7 @@ class Music:
         self.media_idle.set()
         self._resume_task = None
         self._idle_task = None
+        self._starting = None        # aspetta che l'Echo abbia fermato il brano prima di mandare il nuovo
 
     # ------------------------------------------------------------ stato
 
@@ -95,7 +96,7 @@ class Music:
         if not self.session:
             return {"state": "idle", "reason": self.reason, "backend": "url"}
         s = self.session
-        state = "playing" if self.playing else ("interrupted" if self.interrupted else "paused")
+        state = "playing" if self.playing or self._starting else ("interrupted" if self.interrupted else "paused")
         return {"state": state, **({"paused_by": self.paused_by} if state == "paused" else {}),
                 "title": s["title"], "url": s["url"], **track_info(s), "position": round(self._position()), "live": s["live"],
                 "backend": "url"}
@@ -108,6 +109,7 @@ class Music:
     # ------------------------------------------------------------ comandi (tool, API)
 
     def play(self, url, title="", headers=None, seek=0.0, live=False, info=None):
+        audio.check_url(url)
         self._halt(stop_echo=self.playing)
         self.session = {"url": url, "title": title or url, "headers": headers or {}, "live": live, "position": float(seek),
                         **(info or {})}
@@ -117,13 +119,13 @@ class Music:
             self._schedule_resume()
         else:
             self.interrupted = False
-            self._start()
+            self._begin()
         return self.status()
 
     def pause(self):
         if not self.session:
             return self.status()
-        was_on = self.playing or self.interrupted
+        was_on = self.playing or self.interrupted or self._starting
         self._halt(stop_echo=self.playing)
         self.interrupted, self.paused_by = False, "tool"
         self.saved.save(self.session)
@@ -133,13 +135,13 @@ class Music:
         return self.status()
 
     def resume(self):
-        if self.session and not self.playing:
+        if self.session and not self.playing and not self._starting:
             self.interrupted = False
             if self.echo.busy():
                 self.interrupted = True
                 self._schedule_resume()
             else:
-                self._start()
+                self._begin()
         return self.status()
 
     def stop(self):
@@ -154,6 +156,23 @@ class Music:
 
     def _shown(self):
         return audio.shown(self.session["title"], self.session["url"])
+
+    def _begin(self):
+        """Come _start(), ma se l'Echo sta ancora fermando il brano di prima lo aspetta: un URL mandato in quel momento lo scarta,
+        e il brano nuovo risulterebbe in pausa."""
+        if self.media_idle.is_set():
+            self._start()
+        else:
+            self._starting = asyncio.get_running_loop().create_task(self._start_when_idle())
+
+    async def _start_when_idle(self):
+        try:
+            await asyncio.wait_for(self.media_idle.wait(), 3)
+        except asyncio.TimeoutError:
+            pass
+        self._starting = None
+        if self.session and self.echo.cli:
+            self._start()
 
     def _start(self):
         s = self.session
@@ -177,6 +196,9 @@ class Music:
         if self._resume_task:
             self._resume_task.cancel()
             self._resume_task = None
+        if self._starting:
+            self._starting.cancel()
+            self._starting = None
         if stop_echo and self.echo.cli:
             self.echo.cli.media_player_command(self.echo.media_player().key, command=api.MediaPlayerCommand.STOP)
 
@@ -204,8 +226,19 @@ class Music:
 
     # ------------------------------------------------------------ eventi dall'Echo e dal bridge
 
+    def on_offline(self):
+        """L'Echo si è scollegato: in pausa dov'era, non un brano che va avanti a vuoto."""
+        on = self.playing or self.interrupted or self._starting
+        self._halt()
+        self.media_idle.set()
+        if on:
+            self.interrupted, self.paused_by = False, "restart"
+            self.saved.save(self.session)
+            log.info("%s: Echo scollegato: musica in pausa a %d s", self.echo.name, self.session["position"])
+            self._event("paused", self.session["title"], by="restart")
+
     def on_run_start(self):
-        if self.playing:                         # l'Echo ha già tagliato la musica per ascoltarti
+        if self.playing or self._starting:       # l'Echo ha già tagliato la musica per ascoltarti
             self._halt()
             self.interrupted = True
             log.info("%s: musica interrotta per una richiesta, riprende a %d s", self.echo.name, self.session["position"])
@@ -225,9 +258,9 @@ class Music:
         self._schedule_resume()
 
     async def before_announce(self):
-        if not self.playing:
+        if not (self.playing or self._starting):
             return
-        self._halt(stop_echo=True)
+        self._halt(stop_echo=self.playing)
         self.interrupted = True
         try:
             await asyncio.wait_for(self.media_idle.wait(), 3)
@@ -280,4 +313,6 @@ class Music:
             payload["by"] = by
         if position is not None:
             payload["position"] = position
-        self.echo.hub.webhook(payload)
+        over = what != "paused"                  # finito o in errore: vale finché non ne parte un altro
+        self.echo.hub.webhook(payload, lambda: self.session is None if over else
+                              bool(self.session) and not self.playing and self.session["title"] == title)

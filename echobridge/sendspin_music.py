@@ -34,7 +34,12 @@ RATE, CH = 48000, 2
 CHUNK = RATE // 10 * CH * 2                    # 100 ms di PCM s16le stereo
 FMT = AudioFormat(sample_rate=RATE, bit_depth=16, channels=CH)
 BUFFER_US = 1_000_000                          # quanto audio tenere in viaggio verso l'Echo
+OFFLINE_S = 10                                 # Echo sparito mentre suona: oltre, in pausa dov'era
 KEEP_S = 10                                    # a brano finito lo schermo aspetta il prossimo, poi si svuota
+
+
+class Offline(Exception):
+    """L'Echo non c'è più da OFFLINE_S."""
 
 
 class SendspinHub:
@@ -163,6 +168,8 @@ class SendspinMusic:
         return self.session["position"] + max(0.0, played)
 
     def play(self, url, title="", headers=None, seek=0.0, live=False, info=None):
+        audio.check_url(url)
+        self._client()                                            # se non c'è, il brano di prima resta com'è
         self.session = {"url": url, "title": title or url, "headers": headers or {}, "live": live, "position": float(seek),
                         **(info or {})}
         self._start()
@@ -320,6 +327,7 @@ class SendspinMusic:
         group = client.group
         finished = error = None
         name = audio.shown(s["title"], s["url"])
+        away = None                                               # l'Echo non c'è: (da quando, posizione del brano)
         resync = True                                             # la barra parte, o riparte, dal prossimo audio mandato
 
         def on_mute():
@@ -355,6 +363,12 @@ class SendspinMusic:
                         log.exception("%s: dati del brano non mandati allo schermo", self.echo.name)
                 self._sent_s += n / (RATE * CH * 2)
                 await stream.sleep_to_limit_buffer(BUFFER_US)
+                if client.is_connected:
+                    away = None
+                elif away is None:
+                    away = time.monotonic(), self._position()
+                elif time.monotonic() - away[0] > OFFLINE_S:
+                    raise Offline
             await proc.wait()
             duration = None if s["live"] else s.get("duration")
             at_end = duration and s["position"] + self._sent_s >= duration - 2
@@ -369,6 +383,8 @@ class SendspinMusic:
                 error = await source.error() or "nessun audio"
         except asyncio.CancelledError:
             raise
+        except Offline:
+            pass
         except Exception as e:                                    # noqa: BLE001
             error = str(e)
         finally:
@@ -384,6 +400,14 @@ class SendspinMusic:
         if asyncio.current_task() is not self._feeder:
             return
         title = s["title"]
+        if away and not client.is_connected:                      # spento o riavviato: non è finito, si riprende da lì
+            self.session["position"] = away[1]
+            self._feeder, self.state, self.paused_by = None, "paused", "restart"
+            self._show()
+            self.saved.save(self.session)
+            log.info("%s: Echo scollegato: musica in pausa a %d s", self.echo.name, away[1])
+            self._event("paused", by="restart")
+            return
         if error and code == 255 or (code or 0) < 0:       # ffmpeg chiuso da un segnale: il sistema
             self.session["position"] = self._position()                          # si ferma, il brano non è sbagliato
             self._feeder, self.state, self.paused_by = None, "paused", "restart"
@@ -411,4 +435,6 @@ class SendspinMusic:
             payload["by"] = by
         if position is not None:
             payload["position"] = position
-        self.echo.hub.webhook(payload)
+        over, name = what != "paused", payload["title"]           # finito o in errore: vale finché non ne parte un altro
+        self.echo.hub.webhook(payload, lambda: self.session is None if over else
+                              self.state == "paused" and self.session["title"] == name)

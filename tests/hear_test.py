@@ -47,7 +47,7 @@ CASES = [  # primo, secondo, (cosa hai detto, messaggio per l'agente)
     ("che ore sono?", 5.0, ("che ore sono?", "che ore sono?")),    # il secondo è lento: si aspetta STT2_WAIT_S
     (None, "Alexa, che ore sono?", ("che ore sono?", "che ore sono?")),
     ("ERRORE", "che ore sono?", ("che ore sono?", "che ore sono?")),
-    ("ERRORE", None, RuntimeError),
+    ("ERRORE", None, speech.SttError),
 ]
 
 

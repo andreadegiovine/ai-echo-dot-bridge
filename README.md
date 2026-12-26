@@ -420,7 +420,7 @@ INFO Echo Dot 3 5695c4: fine risposta (1 frasi)
 | **Musica** | da un URL, anche YouTube, nel lettore Sendspin dell'Echo: come Alexa si abbassa per voce e annunci, senza fermarsi; timer per spegnerla ([D2](#d2-musica-dal-tool-sullecho)) |
 | **Più Echo: risponde solo il più vicino** | gli Echo si scambiano la chiave della loro rete attraverso il bridge, come attraverso Home Assistant |
 | **Drop In** tra Echo | `run_action` con `drop_in`; la chiamata va da Echo a Echo |
-| **Impostazioni e sensori** | `echo_status` e `set_entity`: non disturbare, suoni, luce dell'anello, equalizzatore, wake word, aggiornamenti |
+| **Impostazioni e sensori** | `echo_status` e `set_entity`: non disturbare, suoni, luce dell'anello, equalizzatore, aggiornamenti. La wake word si sceglie nella pagina impostazioni dell'Echo |
 | **Tasti, wake word, Drop In come eventi** | nel log del bridge e, con `EVENT_WEBHOOK`, inoltrati come POST JSON |
 | **Annunci Bluetooth** ("Connesso a …") | l'Echo li chiede e il bridge li pronuncia |
 | **Aggiornamenti di hassmic** | canale scelto nella pagina impostazioni dell'Echo; installazione con `set_entity` sull'entità di aggiornamento |
@@ -543,7 +543,10 @@ Assistant) non compaiono. Se manca, il motivo è nel log: `niente copertina da �
   del silenzio (l'Echo la chiuderebbe dopo 15 s) e l'anello resta su "parla". Il limite è `LLM_TIMEOUT`: 300 s senza
   ricevere niente dall'agente. Nell'attesa "Alexa, stop" o una nuova richiesta fermano l'agente.
 - **Scadenze a bridge o Echo spenti:** timer, sveglie e promemoria scaduti mentre il bridge o l'Echo erano spenti
-  vengono consegnati appena tornano, entro 30 minuti; dopo vengono saltati.
+  vengono consegnati appena tornano, entro 30 minuti; dopo vengono saltati. Vale anche se cade il Wi-Fi: un timer o una
+  sveglia si toglie dall'elenco solo quando l'Echo ha risposto.
+- **Salvataggio:** `planner.json` ha una copia di riserva (`planner.json.bak`). Se si rovina il bridge riparte da quella, con
+  un errore nel log, e mette da parte l'originale come `planner.json.rovinato`.
 - **Anello giallo delle notifiche:** serve la luce dell'anello di hassmic, che c'è quando l'Echo ha installato le sue
   animazioni (al primo avvio). Sul simulatore dei test manca, quindi lì è provato solo il resto delle notifiche.
 - **Un solo "Home Assistant" per Echo:** non collegare insieme Home Assistant e il bridge allo stesso Echo.
@@ -559,6 +562,10 @@ Assistant) non compaiono. Se manca, il motivo è nel log: `niente copertina da �
 |---|---|
 | `non raggiungibile` nel log del bridge | IP dell'Echo, `nc -zv <ip-echo> 26053` (16700 in Wyoming) |
 | `l'Echo ha già una chiave che il bridge non conosce` | era in Home Assistant: vedi [B4](#b4-modalità-esphome-non-cè-niente-da-cambiare) |
+| Qualcosa non risponde | `curl http://<ip-echo-bridge>:8124/healthz` dice quale tra Echo, STT, TTS e agente |
+| "Scusa, l'agente ha dato un errore" | il motivo è nel log, per esempio `HTTP 400: the request exceeds the available context size` (contesto pieno) |
+| "Scusa, il riconoscimento vocale non risponde" | `journalctl -u wyoming-whisper` |
+| "Scusa, ho un problema con la voce" (o due toni) | `journalctl -u wyoming-piper` |
 | Risponde ma non si sente niente | l'Echo deve raggiungere il container sulla porta 8124; con più schede di rete imposta `PUBLIC_HOST` |
 | L'agente non vede gli strumenti | indirizzo `http://<ip-echo-bridge>:8124/mcp` nel client MCP dell'agente, e `API_TOKEN` se impostato |
 | Si accende ma `non hai detto niente` | Volume della voce o `VAD_MODE=1` (0 = sente di più, 3 = di meno); aumenta `NO_SPEECH_S` |

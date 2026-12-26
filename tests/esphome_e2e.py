@@ -2,7 +2,7 @@
 """Test end-to-end della modalità ESPHome: build/hassmic-host (Echo simulato, -P esphome) <-> echobridge <-> server
 finti (tests/fakes.py), più il server MCP del bridge. Uso: esphome_e2e.py <hassmic-host> <wav voce>
 La fase I usa il simulatore con lo schermo: <hassmic-host>-screen, compilato con make build/hassmic-host-screen."""
-import asyncio, os, shutil, signal, subprocess, sys, tempfile, time, wave
+import asyncio, glob, os, shutil, signal, subprocess, sys, tempfile, time, wave
 
 import numpy as np
 
@@ -850,13 +850,13 @@ async def phase_i():
 class MuteSource:
     """Sorgente che dopo i primi secondi ammutolisce senza chiudere la connessione. Percorsi:
     /una/song.webm: file con Range, al ricollegamento va avanti; /una/live.mp3: diretta senza lunghezza, idem;
-    /muta/...: al ricollegamento risponde, ma non manda più niente."""
+    /muta/...: al ricollegamento risponde, ma non manda più niente; /breve/short.mp3: 3 s, senza intoppi."""
 
     def __init__(self, port):
         import http.server, threading
         self.www, self.asked = tempfile.mkdtemp(), []
-        for name, codec in (("song.webm", ["-c:a", "libopus", "-b:a", "96k"]), ("live.mp3", ["-b:a", "128k"])):
-            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=330:duration=120", "-ac", "2",
+        for name, secs, codec in (("song.webm", 120, ["-c:a", "libopus", "-b:a", "96k"]), ("live.mp3", 120, ["-b:a", "128k"]), ("short.mp3", 3, [])):
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"sine=frequency=330:duration={secs}", "-ac", "2",
                             *codec, os.path.join(self.www, name)], check=True)
         me = self
 
@@ -876,7 +876,7 @@ class MuteSource:
                     self.send_response(206); self.send_header("Content-Length", str(len(data) - at))
                     self.send_header("Content-Range", f"bytes {at}-{len(data) - 1}/{len(data)}")
                 self.end_headers()
-                stop = len(data) if again and mode == "una" else at if again else at + few
+                stop = len(data) if mode == "breve" or again and mode == "una" else at if again else at + few
                 try:
                     self.wfile.write(data[at:stop]); self.wfile.flush()
                     if stop < len(data):
@@ -891,16 +891,31 @@ class MuteSource:
         self.httpd.shutdown(); shutil.rmtree(self.www, ignore_errors=True)
 
 
-async def mute_setup(port, http_port, **bridge):
-    """Echo (con lo schermo, se Sendspin), bridge e webhook per le fasi J e K."""
-    import json as js, urllib.request
-    s, hooks = Setup(port, http_port, False), []
+async def mute_hook(port, hooks):
+    import json as js
     async def hook(reader, writer):
         head = await reader.readuntil(b"\r\n\r\n")
         n = next((int(l.split(b":")[1]) for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")), 0)
         hooks.append(js.loads(await reader.readexactly(n)))
         writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"); await writer.drain(); writer.close()
-    srv = await asyncio.start_server(hook, "127.0.0.1", http_port + 1)
+    return await asyncio.start_server(hook, "127.0.0.1", port)
+
+
+def http_json(port, path, body=None, **headers):
+    import json as js, urllib.error, urllib.request
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=js.dumps(body).encode() if body else None,
+                                 headers={"Content-Type": "application/json", **headers})
+    try:
+        return js.loads(urllib.request.urlopen(req, timeout=60).read())
+    except urllib.error.HTTPError as e:
+        return js.loads(e.read())
+
+
+async def mute_setup(port, http_port, **bridge):
+    """Echo (con lo schermo, se Sendspin), bridge e webhook per le fasi J e K."""
+    import json as js, urllib.request
+    s, hooks = Setup(port, http_port, False), []
+    srv = await mute_hook(http_port + 1, hooks)
     def api(body=None):
         req = urllib.request.Request(f"http://127.0.0.1:{s.http_port}/api/music", data=js.dumps(body).encode() if body else None,
                                      headers={"Content-Type": "application/json"})
@@ -1001,6 +1016,103 @@ async def phase_k():
         shutil.rmtree(a.dir, ignore_errors=True); shutil.rmtree(b.dir, ignore_errors=True)
 
 
+async def phase_l():
+    print("== L. STT, TTS o agente che non vanno: si sente sempre qualcosa e il log dice perché")
+    s = Setup(17001, 18460, False)
+    blog, elog = lambda: read(s.bridge_log), lambda: read(s.echo_log)
+    ready = lambda: len(glob.glob(os.path.join(s.dir, "bridge-state", "frasi", "*.wav")))
+    try:
+        s.start_fakes(); s.start_echo(); await asyncio.sleep(1.5); s.start_bridge(FOLLOWUP="0", SENDSPIN="0")
+        check(await wait_for(lambda: "collegato a" in blog() and ready() == 4, 25), "frasi d'errore preparate all'avvio e salvate")
+        h = await asyncio.to_thread(http_json, s.http_port, "/healthz")
+        check(h["ok"] and all(h["services"][k]["ok"] for k in ("stt", "tts", "agent")), f"/healthz: tutto a posto: {h}")
+        for wrong, phrase, reason in (("llm-400", "l'agente ha dato un errore", "exceeds the available context size"),
+                                      ("llm-sse", "l'agente ha dato un errore", "tool andato male"),
+                                      ("tts-die", "problema con la voce", "chiusa senza audio"),
+                                      ("stt-die", "riconoscimento vocale non risponde", "STT ha chiuso la connessione")):
+            s.stop("fakes"); s.start_fakes(FAKE_WRONG=wrong); await asyncio.sleep(1.5)
+            n, m = len(blog()), len(elog()); s.wake()
+            ok = await wait_for(lambda: phrase in elog()[m:] and "speaking -> idle" in elog()[m:], 20)
+            check(ok and "media: WAV" in elog()[m:] and "empty response" not in elog()[m:], f"{wrong}: l'Echo dice \"...{phrase}\"")
+            check(reason in blog()[n:] and "Traceback" not in blog()[n:], f"{wrong}: e il log dice perché")
+        s.stop("fakes"); await asyncio.sleep(10.5)
+        h = await asyncio.to_thread(http_json, s.http_port, "/healthz")
+        check(not h["ok"] and not any(x["ok"] for x in h["services"].values()) and h["echos"][0]["connected"], f"/healthz: servizi spenti: {h}")
+        s.stop("bridge"); open(s.bridge_log, "w").close(); s.start_bridge(FOLLOWUP="0", SENDSPIN="0", API_TOKEN="prova")
+        await wait_for(lambda: "collegato a" in blog(), 25)
+        ask = lambda path, body=None, **h: asyncio.to_thread(http_json, s.http_port, path, body, **h)
+        no, wrong, yes = await ask("/api/echos"), await ask("/api/volume", {"level": 10}, Authorization="Bearer altro"), await ask("/api/echos", Authorization="Bearer prova")
+        check(no == wrong == {"error": "unauthorized"} and yes[0]["connected"] and "ok" in await ask("/healthz"), "con API_TOKEN serve il token, tranne per /healthz")
+        m = len(elog()); s.wake()
+        check(await wait_for(lambda: "riconoscimento vocale non risponde" in elog()[m:], 20), "le frasi salvate bastano anche se la voce non è mai partita")
+    finally:
+        s.close()
+        if FAILED:
+            print("--- bridge.log ---\n" + blog()[-3000:]); print("--- echo ---\n" + elog()[-1500:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
+async def phase_m():
+    print("== M. Echo irraggiungibile o spento, annunci insieme, comandi sbagliati, webhook spento")
+    import signal as sig
+    src = MuteSource(18470); s, api, hooks, srv = await mute_setup(17003, 18480)
+    blog = lambda: read(s.bridge_log); port = s.http_port
+    async def post(path, body): return await asyncio.to_thread(http_json, port, path, body)
+    def restart_echo():
+        s.start_echo("Echo Show", ("-z", "17004"), {"HASSMIC_MUSIC": os.path.join(s.dir, "music.raw"), "HASSMIC_OUTPUT_LATENCY_MS": "0",
+                                                    "HASSMIC_SCREEN": os.path.join(s.dir, "ui.sh")}, HOST_BIN + "-screen")
+    try:
+        a, b = await asyncio.gather(post("/api/announce", {"text": "Hanno suonato alla porta"}), post("/api/announce", {"text": "La lavatrice ha finito"}))
+        check(a["played"] and b["played"] and read(s.echo_log).count("media: announce") == 2, f"due annunci insieme: detti tutti e due: {a} {b}")
+
+        for body in ({"seconds": -5}, {"seconds": 9999999999}, {"seconds": "nan"}, {"seconds": "tra poco"}):
+            r = await post("/api/timers", body)
+            check("error" in r and not (await post("/api/timers", {"action": "list"}))["timers"], f"timer rifiutato e non salvato: {r}")
+        await post("/api/timers", {"seconds": 900, "name": "pasta"}); await post("/api/timers", {"seconds": 800, "name": "forno"})
+        r = await mcp_call(port, "cancel_timer", {})
+        check("quale?" in str(r) and "pasta" in str(r) and "forno" in str(r), f"l'agente legge quali timer ci sono: {r}")
+        r = await mcp_call(port, "cancel_timer", {"name": "il timer della pasta"})
+        check(r["timers"][0]["name"] == "pasta", "e basta il nome detto a parole")
+        r = await asyncio.to_thread(http_json, port, "/api/timers?action=cancel&all=false&name=bucato")
+        check("error" in r and len((await post("/api/timers", {"action": "list"}))["timers"]) == 1, f"all=false in una GET vuol dire no: {r}")
+        check("error" in await post("/api/music", {"url": "/etc/hostname"}), "musica: niente file del container")
+
+        # la musica, poi l'Echo sparisce
+        await post("/api/music", {"url": src.url + "una/live.mp3", "title": "Radio"})
+        await asyncio.sleep(1); await post("/api/timers", {"seconds": 3, "name": "uova"})
+        s.procs["echo"].send_signal(sig.SIGSTOP)                 # come il Wi-Fi che cade: la connessione sembra ancora aperta
+        check(await wait_for(lambda: "l'Echo non risponde" in blog(), 15), "timer scaduto senza rete: il bridge se ne accorge")
+        s.stop("echo")
+        check(await wait_for(lambda: "Echo scollegato: musica in pausa" in blog(), 25), "musica: in pausa, non va avanti a vuoto")
+        st = await post("/api/music", {"action": "status"})
+        check(st.get("state") == "paused" and st.get("paused_by") == "restart", f"lo stato si legge anche a Echo spento: {st}")
+        check(await wait_for(lambda: [h["event"] for h in hooks if h.get("type") == "music"] == ["paused"], 5), f"nessun \"finished\": {hooks}")
+        restart_echo()
+        check(await wait_for(lambda: "timer finito: uova" in blog(), 30) and await wait_for(lambda: "alarm: uova rings" in read(s.echo_log), 3), "e suona appena l'Echo torna")
+        ringing = {e["id"]: (e.get("state") or {}).get("state") for e in (await asyncio.to_thread(http_json, port, "/api/echos?entities=1"))[0]["entities"]}
+        check(ringing["timer_ringing"] is True, "l'Echo conferma")
+        await post("/api/music", {"action": "stop"})
+
+        # il server del webhook spento quando finisce un brano
+        srv.close(); hooks.clear()
+        await post("/api/music", {"url": src.url + "breve/short.mp3", "title": "Breve"})
+        check(await wait_for(lambda: "brano finito: Breve" in blog() and "non risponde" in blog(), 20), "brano finito a webhook spento")
+        srv = await mute_hook(18481, hooks)
+        check(await wait_for(lambda: [h.get("event") for h in hooks] == ["finished"], 20), f"l'evento arriva quando torna, una volta: {hooks}")
+        srv.close(); hooks.clear(); n = len(blog())
+        await post("/api/music", {"url": src.url + "breve/short.mp3", "title": "Breve"})
+        await wait_for(lambda: "non risponde" in blog()[n:], 20)
+        await post("/api/music", {"url": src.url + "una/song.webm", "title": "Altra"})
+        srv = await mute_hook(18481, hooks); await wait_for(lambda: "non più attuale" in blog()[n:], 20)
+        check(not hooks, f"se intanto è partito un altro brano quello vecchio non arriva: {hooks}")
+        check("Traceback" not in blog(), "nessun errore nel log")
+    finally:
+        s.close(); srv.close(); src.close()
+        if FAILED:
+            print("--- bridge.log ---\n" + blog()[-5000:]); print("--- echo ---\n" + read(s.echo_log)[-1500:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
 async def main():
     if os.environ.get("ONLY"):
         await globals()["phase_" + os.environ["ONLY"]]()
@@ -1020,6 +1132,8 @@ async def main():
     await phase_i()
     await phase_j()
     await phase_k()
+    await phase_l()
+    await phase_m()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 

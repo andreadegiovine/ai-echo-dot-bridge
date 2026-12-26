@@ -5,6 +5,8 @@ import logging
 from . import config as c
 from .esphome_echo import EsphomeEcho
 from .hub import Hub
+from .planner import now_local
+from .speech import prepare_phrases
 from .wyoming_echo import WyomingEcho
 
 
@@ -20,6 +22,8 @@ async def main():
         hub.echos.append((EsphomeEcho if t.proto == "esphome" else WyomingEcho)(t, hub))
     log.info("Echo: %s | STT %s | TTS %s (%s) | agente %s", ", ".join(f"{t.proto}://{t.label}" for t in c.ECHOS),
              c.STT_URI, c.TTS_URI, c.TTS_VOICE, c.LLM_URL)
+    now_local()                                                   # avvisa subito se TIMEZONE è sbagliato
+    hub.spawn(prepare_phrases())
     tasks = [e.serve_forever() for e in hub.echos]
     if any(t.proto == "esphome" for t in c.ECHOS):
         from .server import serve

@@ -28,6 +28,8 @@ from .music import Music
 from .planner import Planner
 
 log = logging.getLogger("echo-bridge")
+ALIVE_S = 5
+ANNOUNCE_WAIT_S = 20
 
 
 def _jsonable(obj):
@@ -101,6 +103,8 @@ class EsphomeEcho:
             self.ss_music = SendspinMusic(self, hub.sendspin)
         self._abort = False
         self._announcing = 0
+        self._announce_lock = asyncio.Lock()          # uno alla volta: hassmic scarta quello che arriva mentre ne dice un altro
+        self._thinking_at = 0.0                       # da quando l'Echo è in "penso"
 
     @property
     def music(self):
@@ -121,6 +125,22 @@ class EsphomeEcho:
 
     def url(self, path):
         return f"http://{self.local_host()}:{c.HTTP_PORT}{path}"
+
+    async def alive(self):
+        """True se l'Echo risponde: ha anche ricevuto tutto quello che gli è stato mandato prima. Se no chiude il collegamento,
+        così si riprova subito: da sola la libreria se ne accorge dopo più di un minuto."""
+        cli = self.cli
+        if cli is None or not self.connected:
+            return False
+        try:
+            await asyncio.wait_for(cli.device_info(), ALIVE_S)
+            return True
+        except (api.APIConnectionError, OSError, asyncio.TimeoutError) as e:
+            log.warning("%s: l'Echo non risponde (%s), ricollego", self.name, speech.why(e))
+            if self.cli is cli:
+                self.connected = False
+                cli.force_disconnect()
+            return False
 
     async def _provision(self):
         """Come Home Assistant: collegamento in chiaro, poi la chiave su un canale Noise con PSK a zeri."""
@@ -192,15 +212,18 @@ class EsphomeEcho:
                                           handle_audio=self._va_audio, handle_announcement_finished=self._va_announced)
             self.connected = True
             if self.ss_music is not None and not self.ss_music.ready:
-                asyncio.get_running_loop().create_task(self.ss_music.setup())
+                self.hub.spawn(self.ss_music.setup())
             log.info("%s: collegato a \"%s\" (%s, cifrato: %s, %d entità)", self.label, self.name, self.info.model,
                      "sì" if key else "no", len(ents))
-            self.planner.on_connect()
+            try:
+                self.planner.on_connect()
+            except Exception:                                     # noqa: BLE001 - non deve impedire il collegamento
+                log.exception("%s: timer e notifiche non rimandati all'Echo", self.name)
             await stopped.wait()
             log.warning("%s: collegamento chiuso", self.label)
         finally:
             self.connected = False
-            self.url_music._halt()
+            self.url_music.on_offline()
             self.cli = None
             try:
                 await cli.disconnect()
@@ -227,10 +250,10 @@ class EsphomeEcho:
             return
         if svc == "assist_satellite.announce" and data.get("message"):
             log.info("%s: l'Echo chiede un annuncio: %s", self.name, data["message"])
-            asyncio.get_running_loop().create_task(self.announce(data["message"]))
+            self.hub.spawn(self.announce(data["message"]))
             return
         if svc.startswith("esphome.") and not call.is_event:
-            asyncio.get_running_loop().create_task(self.hub.relay_action(self, svc[len("esphome."):], data))
+            self.hub.spawn(self.hub.relay_action(self, svc[len("esphome."):], data))
             return
         log.info("%s: azione richiesta dall'Echo: %s %s", self.name, svc, data)
         self.hub.webhook({"echo": self.name, "type": "event" if call.is_event else "action", "service": svc, "data": data})
@@ -337,7 +360,7 @@ class EsphomeEcho:
         try:
             wh = self.by_id.get("last_request_whispered")
             seq_before = self.state_seq.get(wh.key, 0) if wh else 0
-            stream = audio.AudioStream()
+            stream, self._thinking_at = audio.AudioStream(), 0.0
             self._send(Ev.VOICE_ASSISTANT_RUN_START, {"url": self.url(stream.path)})
             self._send(Ev.VOICE_ASSISTANT_STT_START)
             listener.on_speech = lambda: self._send(Ev.VOICE_ASSISTANT_STT_VAD_START)
@@ -357,7 +380,7 @@ class EsphomeEcho:
                 log.info("%s: solo rumore o \"Alexa\", continuo ad ascoltare", self.name)
                 listener.no_speech_s = max(left, 4)          # in tutto resta sotto i 30 s di hassmic
             self.listener = None
-            self._send(Ev.VOICE_ASSISTANT_STT_VAD_END)                # microfono spento, anello "penso"
+            self._think()                                             # microfono spento, anello "penso"
             if pcm is None:
                 log.info("%s: non hai detto niente", self.name)
                 self._send(Ev.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized", "message": "nessun parlato"})
@@ -383,6 +406,17 @@ class EsphomeEcho:
             if stream:
                 stream.finish()
             raise
+        except speech.SttError as e:
+            log.error("%s: riconoscimento vocale non disponibile: %s", self.name, e)
+            self.listener = None
+            if not self._thinking_at:
+                self._think()
+            self._send(Ev.VOICE_ASSISTANT_STT_END, {"text": ""})
+            self._send(Ev.VOICE_ASSISTANT_INTENT_START)
+            stream.say_ready(speech.STT_PHRASE)
+            self._send(Ev.VOICE_ASSISTANT_INTENT_PROGRESS, {"tts_start_streaming": "1"})
+            self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "0"})
+            self._speak_end(stream, speech.STT_PHRASE)
         except Exception as e:                                    # noqa: BLE001
             log.exception("%s: errore: %s", self.name, e)
             if stream:
@@ -393,13 +427,23 @@ class EsphomeEcho:
             self.listener = None
             listener.close()
 
+    def _think(self):
+        self._thinking_at = time.monotonic()
+        self._send(Ev.VOICE_ASSISTANT_STT_VAD_END)
+
+    def _speak_end(self, stream, text):
+        self._send(Ev.VOICE_ASSISTANT_TTS_START, {"text": text})
+        stream.finish()
+        self._send(Ev.VOICE_ASSISTANT_TTS_END, {"url": self.url(stream.path)})
+        self._send(Ev.VOICE_ASSISTANT_RUN_END)
+
     async def _reply(self, text, stream):
         self._send(Ev.VOICE_ASSISTANT_INTENT_START)
         messages = [{"role": "user", "content": text}]
         fu, self.followup = self.followup, None
         if c.FOLLOWUP_CONTEXT and fu and time.monotonic() - fu[2] < 90:
             messages = [{"role": "user", "content": fu[0]}, {"role": "assistant", "content": fu[1]}] + messages
-        said, streaming = [], False
+        said, streaming, sorry = [], False, ""
 
         def go():                                                 # da qui l'Echo scarica e suona l'URL
             nonlocal streaming
@@ -410,7 +454,7 @@ class EsphomeEcho:
         async def keepalive():
             """Silenzio all'Echo quando l'agente non dice niente: hassmic abbandona dopo 30 s in "penso" e, a risposta
             cominciata ("Cerco sul web." e poi un tool lungo), chiude l'audio se non arriva niente per 15 s."""
-            began, told = time.monotonic(), False
+            began, told = self._thinking_at or time.monotonic(), False
             while not stream.done:
                 quiet = time.monotonic() - (stream.voice_until or began)
                 if not told and quiet > (10 if stream.voice_until else c.KEEPALIVE_S):
@@ -435,11 +479,12 @@ class EsphomeEcho:
                         log.info("%s: risposta: %s", self.name, sentence)
                         await stream.feed_sentence(sentence)
                         go()
-            except (speech.httpx.HTTPError, OSError) as e:
-                log.error("%s: agente non raggiungibile: %s", self.name, e)
+            except (speech.httpx.HTTPError, OSError, speech.AgentError, speech.VoiceError) as e:
+                what, sorry = speech.failure(e)
+                log.error("%s: %s: %s", self.name, what, speech.why(e))
                 ka.cancel()
                 said = []
-                await stream.feed_sentence(c.ERROR_PHRASE)
+                stream.say_ready(sorry)
                 go()
         except asyncio.CancelledError:
             log.info("%s: agente fermato: %r", self.name, text)
@@ -453,14 +498,12 @@ class EsphomeEcho:
             self.followup = (text, reply, time.monotonic())
         self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "1" if ask_again else "0"})
         if not stream.started:
+            log.warning("%s: l'agente non ha detto niente", self.name)
             stream.finish()
             self._send(Ev.VOICE_ASSISTANT_ERROR, {"code": "empty-reply", "message": "risposta vuota"})
             self._send(Ev.VOICE_ASSISTANT_RUN_END)
             return
-        self._send(Ev.VOICE_ASSISTANT_TTS_START, {"text": reply or c.ERROR_PHRASE})
-        stream.finish()
-        self._send(Ev.VOICE_ASSISTANT_TTS_END, {"url": self.url(stream.path)})
-        self._send(Ev.VOICE_ASSISTANT_RUN_END)
+        self._speak_end(stream, reply or sorry)
         log.info("%s: fine risposta (%d frasi%s)", self.name, len(said), ", riascolta" if ask_again else "")
 
     # ------------------------------------------------------------ comandi (per MCP e API)
@@ -471,19 +514,32 @@ class EsphomeEcho:
             raise RuntimeError(f"{self.name} non è collegato")
         self._announcing += 1
         try:
-            await self.url_music.before_announce()                    # l'Echo suona un URL alla volta: pausa
-            stream = audio.AudioStream()
-            feeder = asyncio.get_running_loop().create_task(self._feed_text(stream, text))
-            try:
-                res = await self.cli.send_voice_assistant_announcement_await_response(
-                    self.url(stream.path), c.ANNOUNCE_TIMEOUT, text, start_conversation=listen)
-            finally:
-                await feeder
-            log.info("%s: annuncio %s: %s", self.name, "riprodotto" if res.success else "non riprodotto", text)
-            return res.success
+            async with self._announce_lock:
+                return await self._announce(text, listen)
         finally:
             self._announcing -= 1
             self.url_music.after_announce()
+
+    async def _announce(self, text, listen):
+        await self.url_music.before_announce()                    # l'Echo suona un URL alla volta: pausa
+        # Una risposta in corso: hassmic scarterebbe l'annuncio. Non all'infinito: può averlo chiesto l'agente, che per finire
+        # la risposta aspetta noi.
+        try:
+            await asyncio.wait_for(self.url_music.media_idle.wait(), ANNOUNCE_WAIT_S)
+        except asyncio.TimeoutError:
+            pass
+        if not self.cli:
+            raise RuntimeError(f"{self.name} non è collegato")
+        stream = audio.AudioStream()
+        feeder = asyncio.get_running_loop().create_task(self._feed_text(stream, text))
+        try:
+            res = await self.cli.send_voice_assistant_announcement_await_response(
+                self.url(stream.path), c.ANNOUNCE_TIMEOUT, text, start_conversation=listen)
+        finally:
+            await feeder
+        log.info("%s: annuncio %s: %s", self.name, "riprodotto" if res.success else "non riprodotto", text)
+        await asyncio.sleep(0.3)                                  # l'Echo libera il lettore un attimo dopo averlo detto
+        return res.success
 
     async def _feed_text(self, stream, text):
         try:
@@ -523,6 +579,8 @@ class EsphomeEcho:
             self.cli.media_player_command(self.media_player().key, command=api.MediaPlayerCommand.STOP)
             return self.music.status()
         if cmd:
+            if cmd.upper() not in api.MediaPlayerCommand.__members__:
+                raise ValueError(f"comando sconosciuto: {command}")
             self.cli.media_player_command(self.media_player().key, command=api.MediaPlayerCommand[cmd.upper()])
         return self.music.status()
 

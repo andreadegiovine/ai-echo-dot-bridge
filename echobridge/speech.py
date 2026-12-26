@@ -2,6 +2,7 @@
 import asyncio
 import collections
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -34,6 +35,38 @@ PRE_ROLL, POST_ROLL = 4800 * WIDTH, 4000 * WIDTH                 # 0,3 s prima e
 PAUSE = -(-POST_ROLL // FRAME)                                   # blocchi di silenzio dopo cui l'audio da trascrivere c'è tutto
 SENTENCE_END = re.compile(r"(.+?[.!?;:…])(\s+|$)|(.+?)\n+", re.S)
 END_OF_STREAM = object()
+STT_TIMEOUT_S = 25                                               # hassmic abbandona dopo 30 s in "penso"
+TTS_TIMEOUT_S = 30                                               # senza ricevere niente per una frase
+CONNECT_S = 5
+AGENT_PHRASE = "Scusa, l'agente ha dato un errore."
+STT_PHRASE = "Scusa, il riconoscimento vocale non risponde."
+VOICE_PHRASE = "Scusa, ho un problema con la voce."
+
+
+class SttError(RuntimeError):
+    """Il riconoscimento vocale non c'è, si è bloccato o ha dato errore."""
+
+
+class VoiceError(RuntimeError):
+    """La sintesi vocale non c'è, si è bloccata o ha dato errore."""
+
+
+class AgentError(RuntimeError):
+    """L'agente risponde, ma con un errore (contesto pieno, tool andato male, modello non caricato)."""
+
+
+def failure(e):
+    """Un errore durante la risposta: (cosa dire nel log, cosa dire a voce)."""
+    if isinstance(e, AgentError):
+        return "l'agente ha dato un errore", AGENT_PHRASE
+    if isinstance(e, VoiceError):
+        return "voce non disponibile", VOICE_PHRASE
+    return "agente non raggiungibile", c.ERROR_PHRASE
+
+
+def why(e):
+    """Molti errori di rete non hanno testo."""
+    return str(e) or type(e).__name__
 
 
 def clean_for_speech(text):
@@ -135,8 +168,9 @@ class Listener:
             try:
                 if early[0] == pcm:
                     return await early[1]
-            except (OSError, RuntimeError):
-                pass
+            except SttError as e:
+                if isinstance(e.__cause__, TimeoutError):         # bloccato: un'altra attesa supererebbe quella dell'Echo
+                    raise
             finally:
                 early[1].cancel()
         return await hear(pcm)
@@ -278,7 +312,7 @@ async def hear(pcm: bytes) -> tuple[str, str]:
         except (OSError, RuntimeError, asyncio.TimeoutError) as e:
             if failed:
                 raise failed from e
-            log.warning("secondo riconoscimento non disponibile: %s", str(e) or type(e).__name__)
+            log.warning("secondo riconoscimento non disponibile: %s", why(e))
             return text, text
     finally:
         second.cancel()
@@ -304,6 +338,16 @@ async def transcribe(pcm: bytes) -> str:
 
 
 async def _transcribe(uri: str, pcm: bytes) -> str:
+    try:
+        async with asyncio.timeout(STT_TIMEOUT_S):
+            return await _transcribe_with(uri, pcm)
+    except TimeoutError as e:
+        raise SttError(f"STT: nessuna risposta da {uri} in {STT_TIMEOUT_S} s") from e
+    except OSError as e:
+        raise SttError(f"STT: {uri}: {why(e)}") from e
+
+
+async def _transcribe_with(uri, pcm):
     async with AsyncClient.from_uri(uri) as stt:
         await stt.write_event(Transcribe(language=c.STT_LANG).event())
         await stt.write_event(AudioStart(rate=RATE, width=WIDTH, channels=CH).event())
@@ -315,7 +359,7 @@ async def _transcribe(uri: str, pcm: bytes) -> str:
             if ev is None:
                 raise ConnectionError("STT ha chiuso la connessione")
             if Error.is_type(ev.type):
-                raise RuntimeError(f"STT: {Error.from_event(ev).text}")
+                raise SttError(f"STT: {Error.from_event(ev).text}")
             if Transcript.is_type(ev.type):
                 return clean_transcript(Transcript.from_event(ev).text)
 
@@ -337,20 +381,103 @@ async def tts_format():
 async def synthesize(text: str):
     """("start", (rate, width, channels)) e poi ("chunk", bytes) per una frase, da Piper."""
     global _tts_format
-    async with AsyncClient.from_uri(c.TTS_URI) as tts:
-        await tts.write_event(Synthesize(text=text, voice=SynthesizeVoice(name=c.TTS_VOICE)).event())
+    tts, sound = AsyncClient.from_uri(c.TTS_URI), False
+
+    async def within(seconds, coro):                             # non asyncio.timeout: qui in mezzo c'è un yield
+        try:
+            return await asyncio.wait_for(coro, seconds)
+        except TimeoutError as e:
+            raise VoiceError(f"TTS: nessuna risposta da {c.TTS_URI} in {seconds} s") from e
+        except OSError as e:
+            raise VoiceError(f"TTS: {c.TTS_URI}: {why(e)}") from e
+    try:
+        await within(CONNECT_S, tts.connect())
+        await within(CONNECT_S, tts.write_event(Synthesize(text=text, voice=SynthesizeVoice(name=c.TTS_VOICE)).event()))
         while True:
-            ev = await tts.read_event()
+            ev = await within(TTS_TIMEOUT_S, tts.read_event())
             if ev is None or AudioStop.is_type(ev.type):
+                if not sound and re.search(r"\w", text):
+                    raise VoiceError("TTS: nessun audio" if ev else "TTS: connessione chiusa senza audio")
                 return
             if AudioStart.is_type(ev.type):
                 s = AudioStart.from_event(ev)
                 _tts_format = (s.rate, s.width, s.channels)
                 yield ("start", _tts_format)
             elif AudioChunk.is_type(ev.type):
-                yield ("chunk", AudioChunk.from_event(ev).audio)
+                pcm = AudioChunk.from_event(ev).audio
+                sound = sound or bool(pcm)
+                yield ("chunk", pcm)
             elif Error.is_type(ev.type):
-                raise RuntimeError(f"TTS: {Error.from_event(ev).text}")
+                raise VoiceError(f"TTS: {Error.from_event(ev).text}")
+    finally:
+        with contextlib.suppress(OSError):
+            await tts.disconnect()
+
+
+# ---------------------------------------------------------------- frasi d'errore già pronte
+
+_ready: dict[str, tuple] = {}                                    # testo -> (formato, pcm)
+
+
+def _ready_path(text):
+    key_ = hashlib.sha256(f"{c.TTS_URI}|{c.TTS_VOICE}|{c.TTS_SPEED}|{text}".encode()).hexdigest()[:16]
+    return os.path.join(c.STATE_DIR, "frasi", key_ + ".wav")
+
+
+async def prepare_phrases():
+    """Le frasi d'errore dette in anticipo e tenute su disco: servono proprio quando la voce non risponde."""
+    global _tts_format
+    texts = [c.ERROR_PHRASE, AGENT_PHRASE, STT_PHRASE, VOICE_PHRASE]
+    for text in texts:
+        path = _ready_path(text)
+        try:
+            with wave.open(path) as w:
+                _ready[text] = (w.getframerate(), w.getsampwidth(), w.getnchannels()), w.readframes(w.getnframes())
+                _tts_format = _tts_format or _ready[text][0]
+                continue
+        except (OSError, EOFError, wave.Error):
+            pass
+        while text not in _ready:
+            fmt, pcm = None, b""
+            try:
+                async with contextlib.aclosing(synthesize(text)) as parts:
+                    async for kind, value in parts:
+                        if kind == "start":
+                            fmt = value
+                        else:
+                            pcm += value
+            except VoiceError as e:
+                log.debug("frase d'errore non ancora pronta: %s", e)
+                await asyncio.sleep(60)
+                continue
+            _ready[text] = fmt, pcm
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            with wave.open(path + ".tmp", "wb") as w:
+                w.setframerate(fmt[0])
+                w.setsampwidth(fmt[1])
+                w.setnchannels(fmt[2])
+                w.writeframes(pcm)
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            log.warning("frase d'errore non salvata: %s", e)
+    keep = {os.path.basename(_ready_path(t)) for t in texts}
+    with contextlib.suppress(OSError):
+        for f in os.listdir(os.path.dirname(_ready_path(""))):    # quelle di altre voci
+            if f not in keep:
+                os.remove(os.path.join(os.path.dirname(_ready_path("")), f))
+
+
+def ready(text, fmt=None):
+    """(formato, pcm) della frase, o due toni se non c'è ancora o l'audio è già partito in un altro formato (fmt)."""
+    have = _ready.get(text)
+    if have and fmt in (None, have[0]):
+        return have
+    fmt = fmt if fmt and fmt[1] == 2 else (22050, 2, 1)
+    t = np.arange(int(fmt[0] * 0.25)) / fmt[0]
+    env = np.minimum(1, np.minimum(t, t[::-1]) / 0.02)           # senza scatti all'inizio e alla fine
+    x = np.concatenate([np.sin(2 * np.pi * hz * t) * env for hz in (440, 330)]) * 6000
+    return fmt, np.repeat(x.astype("<i2"), fmt[2]).tobytes()
 
 
 _bg = set()
@@ -364,7 +491,7 @@ async def _stop_stream(headers):
             await http.delete(url, params={"conv_id": headers[c.LLM_CHAT_HEADER]},
                               headers={k: v for k, v in headers.items() if k == "Authorization"})
     except httpx.HTTPError as e:
-        log.warning("stop non arrivato a llama.cpp: %s", e or type(e).__name__)
+        log.warning("stop non arrivato a llama.cpp: %s", why(e))
 
 
 async def ask_agent(messages, user=None, device=None):
@@ -390,24 +517,52 @@ async def ask_agent(messages, user=None, device=None):
         raise
 
 
+def _agent_says(body):
+    """Il messaggio dentro la risposta d'errore: {"error": {"message": ...}}, {"error": "..."} o testo."""
+    try:
+        e = json.loads(body)
+        e = e.get("error") or e.get("detail") or e
+        body = e.get("message") if isinstance(e, dict) and e.get("message") else e
+    except (ValueError, AttributeError):
+        pass
+    return re.sub(r"\s+", " ", str(body)).strip()[:300] or "risposta vuota"
+
+
+def _check_agent(r):
+    if r.status_code >= 400:
+        raise AgentError(f"HTTP {r.status_code}: {_agent_says(r.text)}")
+
+
 async def _ask(headers, body):
     async with httpx.AsyncClient(timeout=httpx.Timeout(c.LLM_TIMEOUT, connect=10)) as http:
         if not c.LLM_STREAM:
             r = await http.post(c.LLM_URL, headers=headers, json=body)
-            r.raise_for_status()
-            yield r.json()["choices"][0]["message"].get("content") or ""
+            _check_agent(r)
+            try:
+                answer = r.json()
+                text = answer["choices"][0]["message"].get("content") or ""
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                raise AgentError(_agent_says(r.text)) from None
+            yield text
             return
         async with http.stream("POST", c.LLM_URL, headers=headers, json=body) as r:
-            r.raise_for_status()
+            if r.status_code >= 400:
+                await r.aread()
+            _check_agent(r)
             async for line in r.aiter_lines():
+                if line.startswith("error:"):                    # llama.cpp, a risposta cominciata
+                    raise AgentError(_agent_says(line[6:]))
                 if not line.startswith("data:"):
                     continue
                 data = line[5:].strip()
                 if data == "[DONE]":
                     return
                 try:
-                    delta = json.loads(data)["choices"][0].get("delta") or {}
-                except (ValueError, KeyError, IndexError):
+                    event = json.loads(data)
+                    if isinstance(event, dict) and event.get("error"):
+                        raise AgentError(_agent_says(data))
+                    delta = event["choices"][0].get("delta") or {}
+                except (ValueError, KeyError, IndexError, TypeError, AttributeError):
                     continue
                 if delta.get("content"):                         # reasoning_content (modelli "thinking") ignorato
                     yield delta["content"]

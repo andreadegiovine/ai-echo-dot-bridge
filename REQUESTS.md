@@ -29,17 +29,20 @@ la voce.
 |---|---|
 | **Indirizzo** | `http://<ip-echo-bridge>:8124` (`HTTP_PORT` in `echo-bridge.env`) |
 | **Formato** | JSON in ingresso (`Content-Type: application/json`) e in uscita |
-| **Autenticazione** | solo se nel bridge è impostato `API_TOKEN`: `Authorization: Bearer <token>` su `/api/…` e `/mcp`, altrimenti HTTP 401 |
-| **Errori** | HTTP 400 con `{"error": "…"}`: campo mancante, valore non valido, Echo sconosciuto o scollegato |
+| **Autenticazione** | solo se nel bridge è impostato `API_TOKEN`: `Authorization: Bearer <token>` su `/api/…` e `/mcp`, altrimenti HTTP 401. Senza `API_TOKEN` è tutto aperto a chi è nella rete di casa |
+| **Errori** | HTTP 400 con `{"error": "…"}`: campo mancante, valore non valido, Echo sconosciuto o scollegato, timer, sveglia o promemoria che non c'è o che non è chiaro quale sia (il messaggio elenca quelli presenti, con gli `id`). Anche gli strumenti MCP danno lo stesso messaggio all'agente |
 | **GET** | le richieste che accettano `GET` leggono gli stessi campi dalla query string, per esempio `GET /api/timers?echo=Echo%20Cucina` |
 
 **Il campo `echo`**, presente in tutte le richieste, sceglie l'Echo:
 
 - nome dell'Echo (quello di `GET /api/echos`), nome del nodo o indirizzo IP;
-- **vuoto:** l'Echo che ha ricevuto l'ultima richiesta vocale. Di solito è giusto, perché un tool viene avviato proprio
+- **vuoto:** l'Echo che ha una richiesta in corso, o l'ultimo che ne ha ricevuta una. Di solito è giusto, perché un tool viene avviato proprio
   da una richiesta fatta a quell'Echo. Se il tool lavora a lungo e in casa ci sono più Echo, conviene che l'agente gli
   passi il nome (lo trova con `list_echos`) e che il tool lo ricordi;
 - **`"all"` (o `"tutti"`):** tutti gli Echo collegati.
+
+Con l'Echo scollegato si può comunque leggere lo stato della musica, elencare e cancellare timer, sveglie e promemoria, e
+lasciare o leggere notifiche.
 
 **Forma della risposta:** con un solo Echo `{"echo": "<nome>", …}`; con `"all"`
 `{"all": true, "results": [{"echo": "<nome>", …}, …]}`, un elemento per Echo.
@@ -73,7 +76,7 @@ async def bridge(path: str, body: dict, timeout: float = 15) -> dict:
 
 | Endpoint | Risposta |
 |---|---|
-| `GET /healthz` | `{"ok": true, "echos": [{"name", "connected"}]}`; senza autenticazione, per i controlli di salute |
+| `GET /healthz` | `{"ok", "echos": [{"name", "connected"}], "services": {"stt": {"ok", "error"}, "tts": …, "agent": …}}`; `ok` è `true` solo se ogni Echo è collegato e ogni servizio risponde (controllati al massimo ogni 10 s; dell'agente solo se è raggiungibile). HTTP 200 in ogni caso, senza autenticazione |
 | `GET /api/echos` | una lista con un elemento per Echo: `name`, `node`, `protocol`, `address`, `connected`, `volume`, `media_state`, `music`, `timers`, `alarms`, `reminders`, `notifications` (quante in attesa), `night` |
 | `GET /api/echos?entities=1` | come sopra, più `entities` (tutte le impostazioni e i sensori dell'Echo, con il valore attuale) e `actions` |
 
@@ -102,6 +105,8 @@ await bridge("/api/announce", {"text": "Il bucato è pronto, vuoi che te lo rico
 
 - La chiamata ritorna quando l'Echo ha finito di parlare, al massimo dopo `ANNOUNCE_TIMEOUT` (120 s): usa un timeout
   più lungo.
+- **Più annunci insieme** vanno in coda, uno dopo l'altro. Se l'Echo sta rispondendo, l'annuncio aspetta fino a 20 s.
+- Se non è stato detto la risposta ha `"played": false`, e `error` quando il motivo è noto (per esempio la voce spenta).
 - La musica si abbassa sotto l'annuncio (Sendspin) oppure va in pausa e poi riprende (media player).
 - "Non disturbare" scarta gli annunci, come su Alexa. Per qualcosa da dire più tardi usa un
   [promemoria](#promemoria), che aspetta la fine di "non disturbare"; per qualcosa che può aspettare, una
@@ -146,7 +151,9 @@ avviati, cambiati o annullati, o l'elenco.
 await bridge("/api/timers", {"action": "start", "seconds": 600, "name": "pasta"})
 ```
 
-**Note.** Senza `name`, `cancel`, `pause` e `resume` agiscono sull'unico timer in corso. Con `"echo": "all"` il
+**Note.** Un timer va da 1 secondo a 30 giorni. `name` può essere detto a parole ("il timer della pasta"). Senza `name`,
+`cancel`, `pause`, `resume` e `add` agiscono sull'unico timer in corso; se ce n'è più di uno, o il nome non corrisponde,
+errore 400 con l'elenco. Con `"echo": "all"` il
 timer parte su ogni Echo.
 
 ---
@@ -178,7 +185,7 @@ await bridge("/api/alarms", {"time": "07:00", "days": "feriali", "name": "Lavoro
 ```
 
 **Note.** Una sveglia senza ripetizione viene tolta dopo aver suonato. Un orario non valido o una data già passata
-danno errore 400.
+danno errore 400, e così cancellare una sveglia che non c'è, o quando più di una corrisponde ("07:00" feriale e festiva).
 
 ---
 
@@ -191,7 +198,7 @@ danno errore 400.
 | `action` | Altri campi | Effetto |
 |---|---|---|
 | `set` (default) | `text` (obbligatorio) e uno tra `time`, `at`, `in_minutes`; poi `days`, `date`, `listen` | imposta |
-| `cancel` | `id`, oppure `text` (una parola del testo), oppure `all: true` | cancella |
+| `cancel` | `id`, oppure `text` (parole del testo), oppure `all: true` | cancella; se ne corrisponde più di uno, errore 400 con l'elenco |
 | `list` | | elenco |
 
 - `time`: `"18:00"`, con `days` (come le sveglie) per ripeterlo, o `date`.
@@ -211,7 +218,7 @@ await bridge("/api/reminders", {"text": "buttare la plastica", "time": "21:00", 
 - **"Non disturbare":** con "non disturbare" attivo, anche quello della [modalità notte](#modalità-notte), il
   promemoria aspetta che finisca, come su Alexa.
 - **Echo impegnato:** se l'Echo non riesce a riprodurlo, per esempio perché sta parlando, il bridge riprova ogni
-  minuto.
+  minuto. Dopo 10 tentativi lo lascia come [notifica](#notifiche), e nel log c'è un errore.
 - Un promemoria senza ripetizione viene tolto dopo essere stato detto.
 
 ---
@@ -288,7 +295,8 @@ Per gli Echo con lo schermo, tutti facoltativi. Un valore non valido viene ignor
 
 - `state`: `playing`, `paused` o `idle`. Nel ripiego dal media player anche `interrupted`, cioè in pausa per voce o
   annuncio, e riprende da sola.
-- `paused_by`, quando è in pausa: `echo` ("Alexa, stop" o tasto), `tool`, oppure `restart` (il bridge si è riavviato).
+- `paused_by`, quando è in pausa: `echo` ("Alexa, stop" o tasto), `tool`, oppure `restart` (si è riavviato
+  il bridge, o l'Echo è rimasto scollegato per più di 10 s mentre suonava).
 - `reason`, quando è `idle`: `finished`, `error`, `stopped`, oppure `null` se non ha suonato nulla da quando il bridge
   è partito.
 - `artist`, `album`, `duration`, `image`: solo se li hai mandati.
@@ -393,6 +401,7 @@ lo permette: due strumenti simili lo confondono.
   se controlli lo stato, solo con `state: idle` **e** `reason: finished`. Con `paused`, con `idle` per altri motivi o se
   il bridge non risponde, non fare nulla. Il brano in pausa resta in pausa anche se il bridge si riavvia.
 - **"Alexa, stop" da solo** (anche "Alexa, basta") lo gestisce l'Echo: non arriva all'agente. "Ferma la musica" sì.
+- **`url`** deve cominciare con `http://` o `https://`.
 - **Coda e playlist:** le gestisce il tool, come nell'esempio. Quando arriva l'evento `finished` al webhook (`EVENT_WEBHOOK`), oppure
   controllando `GET /api/music` ogni tanto, il tool manda il `play` del brano successivo.
 - **URL di YouTube:** scadono dopo qualche ora e valgono solo per l'IP pubblico che li ha ricavati. Il tool e il
@@ -483,7 +492,7 @@ Tutti accettano `echo`, con le stesse regole delle richieste REST, compreso `"al
 | `music_sleep` | `minutes`, `fade` | [`/api/music`](#musica) con `sleep` |
 | `set_volume` | `level` (0-100) | [`/api/volume`](#volume) |
 | `night_mode` | `mode` (`on`, `off`, `auto`, `status`) | [`/api/night`](#modalità-notte) |
-| `set_entity` | `entity`, `value`, `brightness`, `rgb`, `effect` | impostazioni dell'Echo: non disturbare, suoni, luce dell'anello, equalizzatore, wake word, aggiornamento (`value: install`)… |
+| `set_entity` | `entity`, `value`, `brightness`, `rgb`, `effect` | impostazioni dell'Echo: non disturbare, suoni, luce dell'anello, equalizzatore, aggiornamento (`value: install`)… |
 | `run_action` | `action`, `data` | azioni dell'Echo, per esempio `drop_in` con `{"target": "Echo Cucina"}` |
 
 **Note sull'interazione**
@@ -539,6 +548,10 @@ Non sono richieste in ingresso, ma completano l'interazione con i tool. Se `EVEN
 manda un `POST` JSON a quell'indirizzo per ogni evento. Un tool può riceverli per reagire, per esempio per far partire
 il brano successivo.
 
+Gli eventi della musica arrivano in ordine. Se il tuo server non risponde o dà un errore 5xx, il bridge riprova per 5 minuti,
+ma solo finché l'evento è ancora vero: un `finished` non parte più se intanto suona un altro brano. Lo stesso evento può
+arrivare due volte, se il server lo riceve ma non risponde. Tasti e altri eventi partono una volta sola.
+
 | Evento | Corpo |
 |---|---|
 | tasto premuto o tenuto 1 s | `{"echo", "type": "event", "entity": "button", "event": "action"}`; gli eventi sono `action`, `action_hold`, `volume_up`, `volume_up_hold`, `volume_down`, `volume_down_hold` |
@@ -546,6 +559,6 @@ il brano successivo.
 | esito di un Drop In | `{"echo", "type": "event", "entity": "drop_in_result", "event": "…"}` |
 | musica: brano finito | `{"echo", "type": "music", "event": "finished", "title"}` |
 | musica: sorgente non riproducibile | `{"echo", "type": "music", "event": "error", "title", "error", "position"}`: `position` sono i secondi a cui era arrivato, da ridare a `play` come `seek` con un URL nuovo per riprendere da lì; manca nelle dirette |
-| musica: pausa | `{"echo", "type": "music", "event": "paused", "title", "by"}`; `by` è `echo` ("Alexa, stop", tasto) o `tool` |
+| musica: pausa | `{"echo", "type": "music", "event": "paused", "title", "by"}`; `by` è `echo` ("Alexa, stop", tasto), `tool` o `restart` (Echo scollegato mentre suonava) |
 | richiesta interrotta mentre l'agente lavorava ("Alexa, stop", tasto, una nuova "Alexa") | `{"echo", "type": "request", "event": "cancelled", "text"}`; `text` è la richiesta interrotta |
 | azioni che l'Echo chiede e il bridge non gestisce | `{"echo", "type": "action", "service", "data"}` |

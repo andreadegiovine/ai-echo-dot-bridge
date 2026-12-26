@@ -18,6 +18,13 @@ _streams: dict[str, "AudioStream"] = {}
 MAX_AGE_S = 600
 
 
+def check_url(url):
+    """Solo http e https: ffmpeg aprirebbe anche i file del container."""
+    if not isinstance(url, str) or not re.match(r"https?://[^\s/]", url, re.I):
+        raise ValueError("serve un URL http o https")
+    return url
+
+
 def wav_header(rate, width=2, channels=1):
     size = 0xFFFFFFFF - 36
     return (b"RIFF" + struct.pack("<I", 0xFFFFFFFF) + b"WAVE" +
@@ -99,6 +106,12 @@ class AudioStream:
         if not self.done and not self.readers and self.on_abandoned:
             self.on_abandoned()
 
+    def say_ready(self, text):
+        """Una delle frasi d'errore già pronte: non passa dal servizio della voce, che può essere quello che non va."""
+        fmt, pcm = speech.ready(text, self.fmt)
+        self.start(*fmt)
+        self.chunk(pcm)
+
     async def feed_sentence(self, text):
         """Sintetizza una frase con Piper dentro questo flusso."""
         async for kind, value in speech.synthesize(text):
@@ -131,7 +144,7 @@ def shown(title, url):
 def http_options(url):
     """Una sorgente che chiude o ammutolisce: ffmpeg si ricollega e continua da dov'era. -rw_timeout (microsecondi) conta
     solo mentre ffmpeg aspetta la rete, non quando è il bridge a leggere piano."""
-    if not url.startswith(("http://", "https://")):
+    if not url.lower().startswith(("http://", "https://")):
         return []
     return ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", str(RW_TIMEOUT_S * 1_000_000)]
 

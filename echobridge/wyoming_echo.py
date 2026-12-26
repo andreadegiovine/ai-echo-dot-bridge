@@ -97,6 +97,13 @@ class WyomingEcho:
             await self.reply(ask, whispered)
         except asyncio.CancelledError:
             raise
+        except speech.SttError as e:
+            log.error("%s: riconoscimento vocale non disponibile: %s", self.name, e)
+            (rate, width, ch), pcm = speech.ready(speech.STT_PHRASE)
+            await self.send(Transcript(text="").event())
+            await self.send(AudioStart(rate=rate, width=width, channels=ch).event())
+            await self.send(AudioChunk(rate=rate, width=width, channels=ch, audio=pcm).event())
+            await self.send(AudioStop().event())
         except Exception as e:                                    # noqa: BLE001
             log.exception("%s: errore: %s", self.name, e)
             try:
@@ -138,6 +145,11 @@ class WyomingEcho:
                 else:
                     await out(value)
 
+        async def say_ready(text):
+            f, pcm = speech.ready(text, fmt)
+            await begin(f)
+            await out(pcm)
+
         ka = asyncio.get_running_loop().create_task(keepalive())
         try:
             try:
@@ -145,11 +157,12 @@ class WyomingEcho:
                     said.append(sentence)
                     log.info("%s: risposta: %s", self.name, sentence)
                     await speak(sentence)
-            except (speech.httpx.HTTPError, OSError) as e:
-                log.error("%s: agente non raggiungibile: %s", self.name, e)
+            except (speech.httpx.HTTPError, speech.AgentError, speech.VoiceError) as e:
+                what, sorry = speech.failure(e)
+                log.error("%s: %s: %s", self.name, what, speech.why(e))
                 ka.cancel()
                 said = []
-                await speak(c.ERROR_PHRASE)
+                await say_ready(sorry)
         finally:
             ka.cancel()
         if started:
