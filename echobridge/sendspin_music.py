@@ -391,6 +391,7 @@ class SendspinMusic:
             self.saved.save(self.session)
             log.info("%s: musica interrotta dal sistema a %d s", self.echo.name, self.session["position"])
             return
+        at = None if s["live"] else round(self._position())
         self._feeder, self.session, self.state, self.reason = None, None, "idle", "finished" if finished else "error"
         self.saved.save(None)
         self._clear_later()
@@ -399,13 +400,15 @@ class SendspinMusic:
             self._event("finished", title)
         else:
             log.error("%s: musica non riproducibile: %s", self.echo.name, error)
-            self._event("error", title, error)
+            self._event("error", title, error, position=at)
 
-    def _event(self, what, title=None, error="", by=""):
+    def _event(self, what, title=None, error="", by="", position=None):
         payload = {"echo": self.echo.name, "type": "music", "event": what,
                    "title": title or (self.session or {}).get("title", "")}
         if error:
             payload["error"] = error
         if by:
             payload["by"] = by
+        if position is not None:
+            payload["position"] = position
         self.echo.hub.webhook(payload)

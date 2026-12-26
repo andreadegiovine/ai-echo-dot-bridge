@@ -982,12 +982,16 @@ async def phase_k():
               f"file muto per sempre: {api()}")
         await wait_for(lambda: ends(hooks), 3)
         check(ends(hooks) == [("error", "Lunga")] and "nessun audio dalla sorgente per 60 s" in read(a.bridge_log), f"un solo evento, error: {ends(hooks)}")
+        at = next(h for h in hooks if h.get("event") == "error").get("position")
+        check(isinstance(at, int) and 4 <= at <= 8, f"l'evento dice a che punto era: {at} s")
         src.asked.clear(); api({"url": src.url + "muta/live.mp3?chiave=SEGRETA", "title": "Radio", "live": True})
         check(await wait_for(lambda: api()["state"] == "idle", 75) and api()["reason"] == "error" and await wait_for(lambda: len(ends(hooks)) > 1, 3) and ends(hooks)[1:] == [("error", "Radio")],
               f"diretta muta (ffmpeg si arrende ed esce con 0): {api()} {ends(hooks)}")
         check(len(src.asked) > 1, f"dopo aver riprovato: {len(src.asked)} collegamenti")
         logs = read(a.bridge_log) + read(b.bridge_log)
         check("SEGRETA" not in logs and "Traceback" not in logs, "nel log mai l'URL intero")
+        check(all("position" not in h for h in hooks + hooks2 if h.get("title") in ("Radio", "Muta")), "in una diretta la posizione non c'è")
+        check("/hook" not in logs and "HTTP Request" not in logs, "né l'indirizzo del webhook")
         api({"url": src.url + "una/song.webm", "title": "Dopo"}); await asyncio.sleep(3)
         check(api()["state"] == "playing", "e il brano dopo suona")
     finally:

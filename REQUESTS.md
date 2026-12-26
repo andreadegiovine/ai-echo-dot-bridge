@@ -545,7 +545,7 @@ il brano successivo.
 | wake word | `{"echo", "type": "event", "entity": "wake_word", "event": "detected"}`; gli eventi sono `detected`, `near_miss`, `answered_elsewhere` (ha risposto un altro Echo), `no_speech` |
 | esito di un Drop In | `{"echo", "type": "event", "entity": "drop_in_result", "event": "…"}` |
 | musica: brano finito | `{"echo", "type": "music", "event": "finished", "title"}` |
-| musica: sorgente non riproducibile | `{"echo", "type": "music", "event": "error", "title", "error"}` |
+| musica: sorgente non riproducibile | `{"echo", "type": "music", "event": "error", "title", "error", "position"}`: `position` sono i secondi a cui era arrivato, da ridare a `play` come `seek` con un URL nuovo per riprendere da lì; manca nelle dirette |
 | musica: pausa | `{"echo", "type": "music", "event": "paused", "title", "by"}`; `by` è `echo` ("Alexa, stop", tasto) o `tool` |
 | richiesta interrotta mentre l'agente lavorava ("Alexa, stop", tasto, una nuova "Alexa") | `{"echo", "type": "request", "event": "cancelled", "text"}`; `text` è la richiesta interrotta |
 | azioni che l'Echo chiede e il bridge non gestisce | `{"echo", "type": "action", "service", "data"}` |

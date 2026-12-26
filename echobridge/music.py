@@ -261,20 +261,23 @@ class Music:
             self._event("finished", title)
         elif stream and stream.error:
             log.error("%s: musica non riproducibile: %s", self.echo.name, stream.error)
+            at = None if self.session["live"] else round(self.session["position"])
             self.session, self.reason = None, "error"
             self.saved.save(None)
-            self._event("error", title, stream.error)
+            self._event("error", title, stream.error, position=at)
         else:
             log.info("%s: musica fermata sull'Echo, in pausa a %d s", self.echo.name, self.session["position"])
             self.paused_by = "echo"
             self.saved.save(self.session)
             self._event("paused", title, by="echo")
 
-    def _event(self, what, title, error="", by=""):
+    def _event(self, what, title, error="", by="", position=None):
         """Al webhook (EVENT_WEBHOOK): così il tool musica sa quando far partire il brano successivo."""
         payload = {"echo": self.echo.name, "type": "music", "event": what, "title": title}
         if error:
             payload["error"] = error
         if by:
             payload["by"] = by
+        if position is not None:
+            payload["position"] = position
         self.echo.hub.webhook(payload)

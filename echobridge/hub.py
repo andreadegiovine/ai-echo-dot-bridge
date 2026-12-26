@@ -6,6 +6,7 @@ import logging
 import httpx
 
 from . import config as c
+from .audio import site
 
 log = logging.getLogger("echo-bridge")
 
@@ -110,6 +111,8 @@ class Hub:
     async def _post(self, payload):
         try:
             async with httpx.AsyncClient(timeout=5) as http:
-                await http.post(c.EVENT_WEBHOOK, json=payload)
+                r = await http.post(c.EVENT_WEBHOOK, json=payload)
+            if r.status_code >= 400:
+                log.warning("webhook: evento rifiutato da %s (HTTP %d)", site(c.EVENT_WEBHOOK), r.status_code)
         except httpx.HTTPError as e:
             log.warning("webhook non raggiungibile: %s", e)
