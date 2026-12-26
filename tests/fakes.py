@@ -12,6 +12,8 @@ MODE = sys.argv[3] if len(sys.argv) > 3 else ""             # "followup": solo l
 CALLS = [0]
 NOISE = os.environ.get("FAKE_NOISE") == "1"                 # la seconda trascrizione è vuota (rumore), la domanda non è in fondo
 HEARD = [0]
+RATE = int(os.environ.get("FAKE_RATE", 22050))               # frequenza della voce
+TOOL = float(os.environ.get("FAKE_TOOL", 0))                 # secondi di silenzio dopo "Cerco sul web.", come un tool lungo
 
 
 class Stt(AsyncEventHandler):
@@ -34,9 +36,9 @@ class Tts(AsyncEventHandler):
         if Synthesize.is_type(ev.type):
             s = Synthesize.from_event(ev)
             LOG.write(f"tts: {s.text!r} voice={s.voice.name if s.voice else None}\n")
-            await self.write_event(AudioStart(rate=22050, width=2, channels=1).event())
+            await self.write_event(AudioStart(rate=RATE, width=2, channels=1).event())
             for _ in range(max(1, len(s.text) // 10)):                     # ~0.1 s di audio ogni 10 caratteri
-                await self.write_event(AudioChunk(rate=22050, width=2, channels=1, audio=b"\x10\x00" * 2205).event())
+                await self.write_event(AudioChunk(rate=RATE, width=2, channels=1, audio=b"\x10\x00" * 2205).event())
             await self.write_event(AudioStop().event())
             return False
         return True
@@ -61,6 +63,15 @@ async def llm(reader, writer):
         return
     except asyncio.TimeoutError:
         pass
+    if TOOL:
+        writer.write(f"data: {json.dumps({'choices': [{'delta': {'content': 'Cerco sul web. '}}]})}\n\n".encode())
+        await writer.drain()
+        try:
+            await asyncio.wait_for(reader.read(1), TOOL)
+            LOG.write("llm: interrotta dal client\n"); writer.close()
+            return
+        except asyncio.TimeoutError:
+            pass
     CALLS[0] += 1
     pieces = ["<think>devo usare lo strumento meteo</think>", "Domani a Roma ", "**sole** e 22 gradi. ", "Ti serve", " altro?"]
     if NOISE:

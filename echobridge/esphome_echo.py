@@ -407,15 +407,21 @@ class EsphomeEcho:
                 streaming = True
                 self._send(Ev.VOICE_ASSISTANT_INTENT_PROGRESS, {"tts_start_streaming": "1"})
 
-        async def keepalive():                                    # hassmic abbandona dopo 30 s in "penso"
-            await asyncio.sleep(c.KEEPALIVE_S)
-            if not stream.first_audio.is_set():
-                log.info("%s: l'agente ci mette molto, tengo viva la richiesta", self.name)
-                stream.start(22050)
-                go()
-                while not stream.done:
+        async def keepalive():
+            """Silenzio all'Echo quando l'agente non dice niente: hassmic abbandona dopo 30 s in "penso" e, a risposta
+            cominciata ("Cerco sul web." e poi un tool lungo), chiude l'audio se non arriva niente per 15 s."""
+            began, told = time.monotonic(), False
+            while not stream.done:
+                quiet = time.monotonic() - (stream.voice_until or began)
+                if not told and quiet > (10 if stream.voice_until else c.KEEPALIVE_S):
+                    told = True
+                    log.info("%s: l'agente ci mette molto, tengo viva la richiesta", self.name)
+                    if not stream.started:
+                        stream.start(*await speech.tts_format())
+                        go()
+                if stream.started and quiet > 2:
                     stream.silence(0.5)
-                    await asyncio.sleep(0.5)
+                await asyncio.sleep(0.5)
 
         ka = asyncio.get_running_loop().create_task(keepalive())
         run = asyncio.current_task()
@@ -428,8 +434,6 @@ class EsphomeEcho:
                         said.append(sentence)
                         log.info("%s: risposta: %s", self.name, sentence)
                         await stream.feed_sentence(sentence)
-                        if not ka.done() and stream.first_audio.is_set():
-                            ka.cancel()
                         go()
             except (speech.httpx.HTTPError, OSError) as e:
                 log.error("%s: agente non raggiungibile: %s", self.name, e)

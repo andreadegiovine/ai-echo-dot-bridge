@@ -59,6 +59,7 @@ for kv in "TTS_VOICE=$VOICE" "TTS_SPEED=$VOICE_SPEED" "STT_MODEL=$STT" "STT2_MOD
   if grep -q "^${kv%%=*}=" $ENV_FILE; then sed -i "s|^${kv%%=*}=.*|$kv|" $ENV_FILE; else echo "$kv" >> $ENV_FILE; fi
 done
 [ "$THREADS" = "$(nproc)" ] && sed -i '/^THREADS=/d' $ENV_FILE || { sed -i '/^THREADS=/d' $ENV_FILE; echo "THREADS=$THREADS" >> $ENV_FILE; }
+sed -i 's/^LLM_TIMEOUT=120$/LLM_TIMEOUT=300/' $ENV_FILE               # il valore di prima, troppo poco per i tool lunghi
 for k in WYO_WHISPER_INITIAL_PROMPT STT_VOCABULARY VAD_RANGE_DB; do grep -q "^$k=" $ENV_FILE || grep "^$k=" echo-bridge.env >> $ENV_FILE; done
 case $VOICE in
   serena|kokoro-sara|supertonic-f[1-5]|dii)

@@ -31,7 +31,7 @@ class AudioStream:
         self.done = False
         self.changed = asyncio.Event()
         self.created = time.monotonic()
-        self.first_audio = asyncio.Event()
+        self.voice_until = 0.0                    # quando finisce di suonare la voce mandata finora (il silenzio non conta)
         self.readers = 0
         self.on_abandoned = None                  # l'Echo ha smesso di ascoltare prima della fine
         _streams[self.id] = self
@@ -58,8 +58,10 @@ class AudioStream:
     def chunk(self, pcm: bytes, raw=False):
         if not pcm or self.done:
             return
+        if not raw:
+            rate, width, ch = self.fmt
+            self.voice_until = max(time.monotonic(), self.voice_until) + len(pcm) / (rate * width * ch)
         self.parts.append(pcm if raw else speech.attenuate(pcm, self.gain))
-        self.first_audio.set()
         self._notify()
 
     def silence(self, seconds):

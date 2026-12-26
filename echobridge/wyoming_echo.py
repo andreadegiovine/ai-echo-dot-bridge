@@ -124,9 +124,9 @@ class WyomingEcho:
             await asyncio.sleep(c.KEEPALIVE_S)
             if not started:
                 log.info("%s: l'agente ci mette molto, tengo viva la richiesta", self.name)
-                await begin((22050, 2, 1))
+                await begin(await speech.tts_format())
                 while True:
-                    await self.send(AudioChunk(rate=22050, width=2, channels=1, audio=b"\0\0" * 11025).event())
+                    await out(b"\0" * (fmt[0] // 2 * fmt[1] * fmt[2]))
                     await asyncio.sleep(0.5)
 
         async def speak(sentence):

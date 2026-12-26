@@ -320,8 +320,23 @@ async def _transcribe(uri: str, pcm: bytes) -> str:
                 return clean_transcript(Transcript.from_event(ev).text)
 
 
+_tts_format = None
+
+
+async def tts_format():
+    """Formato della voce, per cominciare l'audio prima della prima frase: non si può più cambiare dopo."""
+    if _tts_format is None:
+        try:
+            async for _ in synthesize("Ok."):
+                pass
+        except (OSError, RuntimeError) as e:
+            log.warning("formato della voce sconosciuto, uso 22050 Hz: %s", e)
+    return _tts_format or (22050, 2, 1)
+
+
 async def synthesize(text: str):
     """("start", (rate, width, channels)) e poi ("chunk", bytes) per una frase, da Piper."""
+    global _tts_format
     async with AsyncClient.from_uri(c.TTS_URI) as tts:
         await tts.write_event(Synthesize(text=text, voice=SynthesizeVoice(name=c.TTS_VOICE)).event())
         while True:
@@ -330,7 +345,8 @@ async def synthesize(text: str):
                 return
             if AudioStart.is_type(ev.type):
                 s = AudioStart.from_event(ev)
-                yield ("start", (s.rate, s.width, s.channels))
+                _tts_format = (s.rate, s.width, s.channels)
+                yield ("start", _tts_format)
             elif AudioChunk.is_type(ev.type):
                 yield ("chunk", AudioChunk.from_event(ev).audio)
             elif Error.is_type(ev.type):

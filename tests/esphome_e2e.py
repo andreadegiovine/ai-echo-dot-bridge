@@ -305,16 +305,36 @@ async def phase_d():
     print("== D. agente lento (35 s, oltre il limite di 30 s di hassmic)")
     s = Setup(16975, 18154, False)
     try:
-        s.start_fakes(slow=35); s.start_echo(); await asyncio.sleep(1.5); s.start_bridge(FOLLOWUP="0")
+        s.start_fakes(slow=35, FAKE_RATE="24000"); s.start_echo(); await asyncio.sleep(1.5); s.start_bridge(FOLLOWUP="0")
         check(await wait_for(lambda: "collegato a" in read(s.bridge_log)), "collegato")
         s.wake()
         check(await wait_for(lambda: "fine risposta (2 frasi)" in read(s.bridge_log), 60), "risposta arrivata dopo 35 s")
         check("tengo viva la richiesta" in read(s.bridge_log), "keepalive attivato")
+        check("WAV 24000 Hz" in read(s.echo_log), "il silenzio d'attesa ha già la frequenza della voce")
         check("pipeline timeout" not in read(s.echo_log), "l'Echo non ha abbandonato la richiesta")
     finally:
         s.close()
         if FAILED:
             print("--- bridge.log ---\n" + read(s.bridge_log)[-2500:]); print("--- echo ---\n" + read(s.echo_log)[-2000:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
+async def phase_d2():
+    print("== D2. l'agente dice \"Cerco sul web.\" e poi il tool lavora per 35 s: la risposta arriva lo stesso")
+    s = Setup(16979, 18158, False)
+    try:
+        s.start_fakes(FAKE_TOOL="35"); s.start_echo(); await asyncio.sleep(1.5); s.start_bridge(FOLLOWUP="0")
+        check(await wait_for(lambda: "collegato a" in read(s.bridge_log)), "collegato")
+        s.wake()
+        check(await wait_for(lambda: "risposta: Cerco sul web." in read(s.bridge_log), 20), "la prima frase è detta subito")
+        check(await wait_for(lambda: "fine risposta (3 frasi)" in read(s.bridge_log), 50), "risposta arrivata dopo 35 s di tool")
+        check("nothing came for" not in read(s.echo_log), "l'Echo non ha chiuso l'audio della risposta")
+        check("interrotta dal client" not in read(s.fakes_log), "l'agente non è stato fermato")
+        check(await wait_for(lambda: "speaking -> idle" in read(s.echo_log), 15), "e l'Echo l'ha suonata fino alla fine")
+    finally:
+        s.close()
+        if FAILED:
+            print("--- bridge.log ---\n" + read(s.bridge_log)[-2500:]); print("--- echo ---\n" + read(s.echo_log)[-2500:])
         shutil.rmtree(s.dir, ignore_errors=True)
 
 
@@ -838,6 +858,7 @@ async def main():
     await phase_b(a_peak)
     await phase_c()
     await phase_d()
+    await phase_d2()
     await phase_e()
     await phase_f()
     await phase_g()

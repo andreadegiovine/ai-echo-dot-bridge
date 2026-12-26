@@ -54,7 +54,7 @@ LLM_URL = env("LLM_URL", "http://127.0.0.1:8080/v1/chat/completions")
 LLM_MODEL = env("LLM_MODEL", "local")
 LLM_API_KEY = env("LLM_API_KEY", "")
 LLM_STREAM = flag("LLM_STREAM", True)
-LLM_TIMEOUT = env("LLM_TIMEOUT", 120.0, float)
+LLM_TIMEOUT = env("LLM_TIMEOUT", 300.0, float)          # senza ricevere niente dall'agente, non in tutto
 LLM_CHAT_HEADER = env("LLM_CHAT_HEADER", "X-OpenWebUI-Chat-Id")   # "<id dell'Echo>-AAAAMMGG"; "off": non lo manda
 LLM_EXTRA = json.loads(env("LLM_EXTRA_JSON", "{}"))
 

@@ -537,6 +537,9 @@ Assistant) non compaiono. Se manca, il motivo è nel log: `niente copertina da �
 - **Limite di 30 s di hassmic:** l'Echo abbandona una richiesta dopo 30 s in "pensando". Se l'agente non ha ancora
   detto la prima frase dopo `KEEPALIVE_S` (20 s), il bridge comincia a mandare silenzio e l'anello passa a "parla". Nei
   test un agente da 35 s ha risposto regolarmente, in entrambe le modalità.
+- **Tool lunghi:** se l'agente dice "Cerco sul web." e poi tace mentre il tool lavora, il bridge tiene aperta la risposta con
+  del silenzio (l'Echo la chiuderebbe dopo 15 s) e l'anello resta su "parla". Il limite è `LLM_TIMEOUT`: 300 s senza
+  ricevere niente dall'agente. Nell'attesa "Alexa, stop" o una nuova richiesta fermano l'agente.
 - **Scadenze a bridge o Echo spenti:** timer, sveglie e promemoria scaduti mentre il bridge o l'Echo erano spenti
   vengono consegnati appena tornano, entro 30 minuti; dopo vengono saltati.
 - **Anello giallo delle notifiche:** serve la luce dell'anello di hassmic, che c'è quando l'Echo ha installato le sue
