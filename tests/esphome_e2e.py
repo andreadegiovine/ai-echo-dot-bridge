@@ -847,6 +847,156 @@ async def phase_i():
         shutil.rmtree(s.dir, ignore_errors=True); shutil.rmtree(www, ignore_errors=True)
 
 
+class MuteSource:
+    """Sorgente che dopo i primi secondi ammutolisce senza chiudere la connessione. Percorsi:
+    /una/song.webm: file con Range, al ricollegamento va avanti; /una/live.mp3: diretta senza lunghezza, idem;
+    /muta/...: al ricollegamento risponde, ma non manda più niente."""
+
+    def __init__(self, port):
+        import http.server, threading
+        self.www, self.asked = tempfile.mkdtemp(), []
+        for name, codec in (("song.webm", ["-c:a", "libopus", "-b:a", "96k"]), ("live.mp3", ["-b:a", "128k"])):
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=330:duration=120", "-ac", "2",
+                            *codec, os.path.join(self.www, name)], check=True)
+        me = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+
+            def do_GET(self):
+                mode, name = self.path.split("?")[0].strip("/").split("/")
+                data = open(os.path.join(me.www, name), "rb").read()
+                at = int((self.headers.get("Range") or "bytes=0-").split("=")[1].split("-")[0])
+                me.asked.append((mode, name, at)); again = sum(a[:2] == (mode, name) for a in me.asked) > 1
+                few = len(data) // 120 * 6                               # 6 s di audio
+                if name.startswith("live"):
+                    self.send_response(200)
+                    data, at = data[few if again else 0:], 0             # una diretta va avanti, non ricomincia
+                else:
+                    self.send_response(206); self.send_header("Content-Length", str(len(data) - at))
+                    self.send_header("Content-Range", f"bytes {at}-{len(data) - 1}/{len(data)}")
+                self.end_headers()
+                stop = len(data) if again and mode == "una" else at if again else at + few
+                try:
+                    self.wfile.write(data[at:stop]); self.wfile.flush()
+                    if stop < len(data):
+                        time.sleep(300)
+                except OSError:
+                    pass
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), H); self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{port}/"
+
+    def close(self):
+        self.httpd.shutdown(); shutil.rmtree(self.www, ignore_errors=True)
+
+
+async def mute_setup(port, http_port, **bridge):
+    """Echo (con lo schermo, se Sendspin), bridge e webhook per le fasi J e K."""
+    import json as js, urllib.request
+    s, hooks = Setup(port, http_port, False), []
+    async def hook(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        n = next((int(l.split(b":")[1]) for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")), 0)
+        hooks.append(js.loads(await reader.readexactly(n)))
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"); await writer.drain(); writer.close()
+    srv = await asyncio.start_server(hook, "127.0.0.1", http_port + 1)
+    def api(body=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{s.http_port}/api/music", data=js.dumps(body).encode() if body else None,
+                                     headers={"Content-Type": "application/json"})
+        return js.loads(urllib.request.urlopen(req, timeout=30).read())
+    s.start_fakes()
+    if bridge.get("SENDSPIN") == "0":
+        s.start_echo()
+    else:
+        ui, fifo, runner = (os.path.join(s.dir, n) for n in ("ui.log", "ui.fifo", "ui.sh")); os.mkfifo(fifo)
+        open(runner, "w").write(f"#!/bin/sh\nexec {sys.executable} {HERE}/fake_ui.py {ui} {fifo}\n"); os.chmod(runner, 0o755)
+        s.start_echo("Echo Show", ("-z", str(port + 1)), {"HASSMIC_MUSIC": os.path.join(s.dir, "music.raw"), "HASSMIC_OUTPUT_LATENCY_MS": "0",
+                                                          "HASSMIC_SCREEN": runner}, HOST_BIN + "-screen")
+        bridge = {**bridge, "SENDSPIN_ECHO_PORT": str(port + 1), "SENDSPIN_SERVER_PORT": str(http_port + 2)}
+    await asyncio.sleep(1.5); s.start_bridge(FOLLOWUP="0", EVENT_WEBHOOK=f"http://127.0.0.1:{http_port + 1}/hook", **bridge)
+    ok = await wait_for(lambda: ("collegato a" if bridge.get("SENDSPIN") == "0" else "lettore Sendspin abbinato") in read(s.bridge_log), 25)
+    check(ok, "collegato")
+    return s, api, hooks, srv
+
+
+async def phase_j():
+    print("== J. la sorgente smette di mandare audio senza chiudere, una volta: la musica riprende da sola")
+    src = MuteSource(18410); s, api, hooks, srv = await mute_setup(16991, 18420)
+    blog, music = (lambda: read(s.bridge_log)), os.path.join(s.dir, "music.raw")
+    msize = lambda: os.path.getsize(music) if os.path.exists(music) else 0
+    def bar():                                           # stato, posizione, durata, velocità
+        b = open(os.path.join(s.dir, "ui.log"), "rb").read()
+        m = [l for l in b.split(b"\n") if l.startswith(b"mp ")]
+        return [int(x) for x in m[-1].split(b" ")[1:]] if m else [0, 0, 0, 0]
+    try:
+        for name, title, more in (("song.webm", "Lunga", {"duration": 120}), ("live.mp3", "Radio", {"live": True})):
+            open(s.bridge_log, "a").write(f"--- {title}\n"); part = lambda: blog().split(f"--- {title}\n")[1]
+            api({"url": src.url + f"una/{name}?chiave=SEGRETA", "title": title, **more})
+            check(await wait_for(lambda: "nessun audio dalla sorgente" in part(), 25), f"{title}: avviso nel log")
+            await asyncio.sleep(1); st, m0 = api(), msize()
+            check(st["state"] == "playing", f"{title}: lo stato resta playing: {st['state']}")
+            if title == "Lunga":
+                frozen = bar()
+                check(frozen[3] == 0 and 4500 <= frozen[1] <= 8000 and 4 <= st["position"] <= 8, f"la barra aspetta: {frozen}, {st['position']} s")
+            check(await wait_for(lambda: "l'audio è ripreso dopo" in part() and msize() > m0 + 96000, 15), f"{title}: riprende da sola")
+            await asyncio.sleep(2); st = api()
+            check(st["state"] == "playing" and "non riproducibile" not in part() and "finito" not in part(), f"{title}: nessun errore")
+            if title == "Lunga":
+                now = bar()
+                check(now[0] == 1 and now[3] == 1000 and frozen[1] - 500 <= now[1] <= frozen[1] + 4000 and 6 <= st["position"] <= 12,
+                      f"e la barra riparte da dov'era, senza contare il silenzio: {now}, {st['position']} s")
+                check([a[2] for a in src.asked if a[1] == name][1] > 0, "ricollegata dal byte dov'era arrivata")
+                api({"action": "pause"}); p = api()["position"]; n = len(src.asked)
+                await asyncio.sleep(12); st = api()
+                check(st["state"] == "paused" and st["position"] == p and len(src.asked) == n and part().count("nessun audio") == 1,
+                      f"in pausa più a lungo del limite: niente avvisi né ricollegamenti: {st['state']}")
+                api({"action": "resume"}); m0 = msize()
+                check(await wait_for(lambda: msize() > m0 + 96000, 10) and api()["state"] == "playing", "e si riprende")
+        api({"action": "stop"})
+        check(not [h for h in hooks if h.get("event") in ("finished", "error")], f"nessun evento di fine o errore: {hooks}")
+        check("SEGRETA" not in blog() and "Traceback" not in blog(), "nel log mai l'URL intero")
+    finally:
+        s.close(); srv.close(); src.close()
+        if FAILED:
+            print("--- bridge.log ---\n" + blog()[-4000:]); print("--- echo ---\n" + read(s.echo_log)[-2000:]); print(src.asked)
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
+async def phase_k():
+    print("== K. la sorgente resta muta anche ricollegandosi: errore, né playing né finished. E dal media player")
+    src = MuteSource(18430)
+    (a, api, hooks, srv), (b, api2, hooks2, srv2) = await mute_setup(16993, 18440), await mute_setup(16995, 18450, SENDSPIN="0")
+    ends = lambda h: [(x["event"], x["title"]) for x in h if x.get("type") == "music"]
+    try:
+        for x in (api, api2):
+            x({"url": src.url + ("muta" if x is api else "una") + "/song.webm?chiave=SEGRETA", "title": "Lunga", "duration": 120})
+        check(await wait_for(lambda: "l'audio è ripreso dopo" in read(b.bridge_log), 30), "media player: riprende da sola")
+        await asyncio.sleep(4); st = api2()
+        check(st["state"] == "playing" and 8 <= st["position"] <= 12, f"media player: ancora playing, senza contare il silenzio: {st['state']}, {st['position']} s")
+        api2({"action": "stop"}); await asyncio.sleep(2)
+        api2({"url": src.url + "muta/live.mp3?chiave=SEGRETA", "title": "Muta", "live": True})
+        check(await wait_for(lambda: api2()["state"] == "idle", 35) and api2()["reason"] == "error", f"media player, muta per sempre: {api2()}")
+        check(await wait_for(lambda: ends(hooks2) == [("error", "Muta")], 3), f"e un solo evento: {ends(hooks2)}")
+        check(api()["state"] in ("playing", "idle") and await wait_for(lambda: api()["state"] == "idle", 60) and api()["reason"] == "error",
+              f"file muto per sempre: {api()}")
+        await wait_for(lambda: ends(hooks), 3)
+        check(ends(hooks) == [("error", "Lunga")] and "nessun audio dalla sorgente per 60 s" in read(a.bridge_log), f"un solo evento, error: {ends(hooks)}")
+        src.asked.clear(); api({"url": src.url + "muta/live.mp3?chiave=SEGRETA", "title": "Radio", "live": True})
+        check(await wait_for(lambda: api()["state"] == "idle", 75) and api()["reason"] == "error" and await wait_for(lambda: len(ends(hooks)) > 1, 3) and ends(hooks)[1:] == [("error", "Radio")],
+              f"diretta muta (ffmpeg si arrende ed esce con 0): {api()} {ends(hooks)}")
+        check(len(src.asked) > 1, f"dopo aver riprovato: {len(src.asked)} collegamenti")
+        logs = read(a.bridge_log) + read(b.bridge_log)
+        check("SEGRETA" not in logs and "Traceback" not in logs, "nel log mai l'URL intero")
+        api({"url": src.url + "una/song.webm", "title": "Dopo"}); await asyncio.sleep(3)
+        check(api()["state"] == "playing", "e il brano dopo suona")
+    finally:
+        a.close(); b.close(); srv.close(); srv2.close(); src.close()
+        if FAILED:
+            print("--- Sendspin ---\n" + read(a.bridge_log)[-3000:]); print("--- media player ---\n" + read(b.bridge_log)[-3000:]); print(src.asked)
+        shutil.rmtree(a.dir, ignore_errors=True); shutil.rmtree(b.dir, ignore_errors=True)
+
+
 async def main():
     if os.environ.get("ONLY"):
         await globals()["phase_" + os.environ["ONLY"]]()
@@ -864,6 +1014,8 @@ async def main():
     await phase_g()
     await phase_h()
     await phase_i()
+    await phase_j()
+    await phase_k()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 

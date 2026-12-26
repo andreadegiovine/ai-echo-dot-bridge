@@ -16,7 +16,6 @@ import logging
 import os
 import time
 from dataclasses import replace
-from urllib.parse import urlsplit
 
 from aiosendspin.models.types import MediaCommand, PairMethod
 from aiosendspin.noise import FileServerPairingStore, Identity, decode_psk_token
@@ -26,8 +25,8 @@ from aiosendspin.server.roles.controller.events import (ControllerPauseEvent, Co
                                                          ControllerStopEvent)
 from aiosendspin.server.roles.metadata.state import Metadata
 
+from . import audio, cover
 from . import config as c
-from . import cover
 from .music import track_info
 
 log = logging.getLogger("echo-bridge")
@@ -36,13 +35,6 @@ CHUNK = RATE // 10 * CH * 2                    # 100 ms di PCM s16le stereo
 FMT = AudioFormat(sample_rate=RATE, bit_depth=16, channels=CH)
 BUFFER_US = 1_000_000                          # quanto audio tenere in viaggio verso l'Echo
 KEEP_S = 10                                    # a brano finito lo schermo aspetta il prossimo, poi si svuota
-
-
-def _host(url):
-    try:
-        return urlsplit(url or "").hostname or "?"                # nel log non l'URL intero: può contenere chiavi
-    except ValueError:
-        return "?"
 
 
 class SendspinHub:
@@ -220,15 +212,16 @@ class SendspinMusic:
     def _role(self, family):
         return self._group.group_role(family) if self._group is not None else None
 
-    def _show(self, heard_us=None):
-        """Titolo e posizione del brano. heard_us: l'istante in cui l'audio comincia a sentirsi; None: è in pausa."""
+    def _show(self, heard_us=None, played=0.0):
+        """Titolo e posizione del brano. heard_us: l'istante in cui si sente l'audio dopo i primi played secondi; None: è in
+        pausa."""
         s, playing = self.session, heard_us is not None
         duration = self._duration()
         ctl, meta = self._role("controller"), self._role("metadata")
         if ctl is not None:
             ctl.set_seek_max_ms(round(duration * 1000) if duration else None)
         if meta is not None:
-            position = round(s["position"] * 1000)
+            position = round((s["position"] + played) * 1000)
             if s["live"]:                                         # una diretta non ha posizione; in pausa però ne serve una,
                 position = None if playing else 0                 # o l'Echo la crede finita e chiude la pagina
             meta.set_metadata(Metadata(
@@ -286,7 +279,7 @@ class SendspinMusic:
             if url:
                 await art.set_album_artwork(await cover.fetch(url, logo))
         except Exception as e:                                    # noqa: BLE001 - senza copertina si suona lo stesso
-            log.info("%s: niente copertina da %s: %s", self.echo.name, _host(url), e or type(e).__name__)
+            log.info("%s: niente copertina da %s: %s", self.echo.name, audio.site(url), e or type(e).__name__)
 
     # ------------------------------------------------------------ flusso
 
@@ -299,7 +292,7 @@ class SendspinMusic:
         self._feeder = asyncio.get_running_loop().create_task(self._feed(cl, dict(self.session)))
         s = self.session
         self.saved.save(s)
-        log.info("%s: musica \"%s\" (Sendspin)%s", self.echo.name, s["title"],
+        log.info("%s: musica \"%s\" (Sendspin)%s", self.echo.name, audio.shown(s["title"], s["url"]),
                  f" da {s['position']:.0f} s" if s["position"] > 1 and not s["live"] else "")
 
     def _cancel(self):
@@ -312,8 +305,7 @@ class SendspinMusic:
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
         if s["headers"]:
             cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in s["headers"].items())]
-        if s["url"].startswith(("http://", "https://")):
-            cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+        cmd += audio.http_options(s["url"])
         if s["position"] > 0 and not s["live"]:
             cmd += ["-ss", f"{s['position']:.1f}"]
         return cmd + ["-i", s["url"], "-vn", "-ac", str(CH), "-ar", str(RATE), "-f", "s16le", "pipe:1"]
@@ -327,11 +319,24 @@ class SendspinMusic:
                                                     stderr=asyncio.subprocess.PIPE)
         group = client.group
         finished = error = None
+        name = audio.shown(s["title"], s["url"])
+        resync = True                                             # la barra parte, o riparte, dal prossimo audio mandato
+
+        def on_mute():
+            nonlocal resync
+            resync = True
+            if self._sent_s:
+                try:
+                    self._freeze(self._position())                # la barra aspetta; lo stato resta "playing"
+                except Exception:                                 # noqa: BLE001 - lo schermo non deve fermare la musica
+                    log.exception("%s: barra del tempo non fermata", self.echo.name)
+
+        source = audio.Source(proc, f'{self.echo.name}: "{name}" da {audio.site(s["url"])}', RATE * CH * 2, on_mute)
         try:
             stream = group.start_stream()
             pending = b""
             while True:
-                data = await proc.stdout.read(CHUNK)
+                data = await source.read(CHUNK)
                 if not data:
                     break
                 pending += data
@@ -341,28 +346,34 @@ class SendspinMusic:
                 stream.prepare_audio(pending[:n], FMT)
                 pending = pending[n:]
                 heard_us = await stream.commit_audio()
-                if not self._sent_s:                              # il primo: la posizione vale da quando si sente
-                    self._started_at = time.monotonic() + (heard_us - self.server.clock.now_us()) / 1e6
+                if resync:                                        # la posizione vale da quando si sente
+                    resync = False
+                    self._started_at = time.monotonic() + (heard_us - self.server.clock.now_us()) / 1e6 - self._sent_s
                     try:
-                        self._show(heard_us)
+                        self._show(heard_us, self._sent_s)
                     except Exception:                             # noqa: BLE001 - lo schermo non deve fermare la musica
                         log.exception("%s: dati del brano non mandati allo schermo", self.echo.name)
                 self._sent_s += n / (RATE * CH * 2)
                 await stream.sleep_to_limit_buffer(BUFFER_US)
             await proc.wait()
-            if proc.returncode == 0 and self._sent_s > 0:
+            duration = None if s["live"] else s.get("duration")
+            at_end = duration and s["position"] + self._sent_s >= duration - 2
+            if proc.returncode == 0 and source.gave_up() and not at_end:
+                error = await source.error() or "la sorgente non manda più audio"
+            elif proc.returncode == 0 and self._sent_s > 0:
                 await asyncio.sleep(BUFFER_US / 1e6 + 0.3)        # quello che è ancora in viaggio
                 finished = True
             elif proc.returncode == 0 and s["position"] > 0 and not s["live"]:
                 finished = True                                   # spostato oltre l'ultimo pezzo di audio
             else:
-                error = (await proc.stderr.read()).decode(errors="replace").strip()[-300:] or "nessun audio"
+                error = await source.error() or "nessun audio"
         except asyncio.CancelledError:
             raise
         except Exception as e:                                    # noqa: BLE001
             error = str(e)
         finally:
-            if proc.returncode is None:
+            code = proc.returncode                                # None: ancora vivo, lo chiudiamo noi
+            if code is None:
                 proc.kill()
             try:
                 await group.stop(keep_progress=True)
@@ -373,7 +384,7 @@ class SendspinMusic:
         if asyncio.current_task() is not self._feeder:
             return
         title = s["title"]
-        if error and proc.returncode == 255 or (proc.returncode or 0) < 0:       # ffmpeg chiuso da un segnale: il sistema
+        if error and code == 255 or (code or 0) < 0:       # ffmpeg chiuso da un segnale: il sistema
             self.session["position"] = self._position()                          # si ferma, il brano non è sbagliato
             self._feeder, self.state, self.paused_by = None, "paused", "restart"
             self._show()
@@ -384,7 +395,7 @@ class SendspinMusic:
         self.saved.save(None)
         self._clear_later()
         if finished:
-            log.info("%s: brano finito: %s", self.echo.name, title)
+            log.info("%s: brano finito: %s", self.echo.name, name)
             self._event("finished", title)
         else:
             log.error("%s: musica non riproducibile: %s", self.echo.name, error)

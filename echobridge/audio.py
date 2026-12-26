@@ -3,11 +3,16 @@
 L'Echo scarica la risposta da un URL (come fa con Home Assistant) e la suona mentre arriva. Il WAV parte appena c'è
 la prima frase; la lunghezza nell'intestazione è "sconosciuta" (hassmic legge fino alla fine della connessione)."""
 import asyncio
+import logging
+import re
 import struct
 import time
 import uuid
+from urllib.parse import urlsplit
 
 from . import speech
+
+log = logging.getLogger("echo-bridge")
 
 _streams: dict[str, "AudioStream"] = {}
 MAX_AGE_S = 600
@@ -103,13 +108,116 @@ class AudioStream:
                 self.chunk(value)
 
 
+RW_TIMEOUT_S = 10                                 # sorgente che non manda niente: ffmpeg si ricollega
+BITRATE = 24000                                   # byte al secondo dell'MP3 per l'Echo
+MUTE_LOG_S = 5                                    # senza audio da ffmpeg: avviso nel log
+MUTE_MAX_S = 60                                   # e dopo altri tentativi andati a vuoto: errore
+ECHO_WAIT_S = 14                                  # hassmic chiude un URL che non manda niente per 15 s
+
+
+def site(url):
+    """Il nome del sito: nel log non va mai l'URL intero, può contenere chiavi."""
+    try:
+        return urlsplit(url or "").hostname or "?"
+    except ValueError:
+        return "?"
+
+
+def shown(title, url):
+    """Il titolo per il log. Senza titolo un brano ha per titolo il suo URL."""
+    return title if title != url else site(url)
+
+
+def http_options(url):
+    """Una sorgente che chiude o ammutolisce: ffmpeg si ricollega e continua da dov'era. -rw_timeout (microsecondi) conta
+    solo mentre ffmpeg aspetta la rete, non quando è il bridge a leggere piano."""
+    if not url.startswith(("http://", "https://")):
+        return []
+    return ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", str(RW_TIMEOUT_S * 1_000_000)]
+
+
+class Mute(Exception):
+    """La sorgente non manda più audio, nemmeno ricollegandosi."""
+
+
+class Source:
+    """L'audio che esce da ffmpeg, con il conto di quanto lo si aspetta: una sorgente può ammutolire senza chiudere.
+    rate: byte al secondo; on_mute: chiamata quando l'audio manca da MUTE_LOG_S."""
+
+    def __init__(self, proc, label, rate, on_mute=None):
+        self.stdout, self.label, self.rate, self.on_mute = proc.stdout, label, rate, on_mute
+        self._stderr = asyncio.get_running_loop().create_task(self._last_errors(proc.stderr))
+        self.waited = 0.0                         # quanto è durata l'ultima attesa
+        self._ends = None                         # quando finisce di suonare l'audio arrivato finora
+        self._silence = 0.0                       # i silenzi che si sono sentiti, in tutto
+        self._mute = False
+        self._gap = None                          # dopo un'attesa: (quanto è durata, il silenzio sentito)
+        self._after = 0                           # byte arrivati da allora
+
+    async def read(self, n):
+        began = time.monotonic()
+        try:
+            data = await self._read(n, began)
+        finally:
+            self.waited, self._mute = time.monotonic() - began, False
+        now = time.monotonic()
+        if data:
+            if self.waited >= MUTE_LOG_S:
+                heard = max(0.0, now - (self._ends or began))
+                self._silence += heard
+                self._gap, self._after = (self.waited, heard), 0
+            self._ends = max(now, self._ends or now) + len(data) / self.rate
+            if self._gap and self._after < self.rate <= self._after + len(data):         # non solo la coda di gave_up()
+                log.info("%s: l'audio è ripreso dopo %.0f s di silenzio", self.label, self._gap[1])
+            self._after += len(data)
+        return data
+
+    async def _read(self, n, began):
+        try:
+            return await asyncio.wait_for(self.stdout.read(n), MUTE_LOG_S)
+        except asyncio.TimeoutError:
+            log.warning("%s: nessun audio dalla sorgente da %d s", self.label, MUTE_LOG_S)
+        self._mute = True
+        if self.on_mute:
+            self.on_mute()
+        try:
+            return await asyncio.wait_for(self.stdout.read(n), MUTE_MAX_S - MUTE_LOG_S)
+        except asyncio.TimeoutError:
+            raise Mute(f"nessun audio dalla sorgente per {MUTE_MAX_S} s") from None
+
+    def silence(self):
+        """Secondi di silenzio sentiti finora, compreso quello in corso."""
+        return self._silence + (max(0.0, time.monotonic() - self._ends) if self._mute and self._ends else 0.0)
+
+    def gave_up(self):
+        """A fine audio: ffmpeg esce con 0 anche quando si arrende con una sorgente muta, e prima manda la coda che aveva in
+        pancia (meno di 1 s). Un brano finito davvero non si fa aspettare."""
+        return self.waited >= RW_TIMEOUT_S or bool(self._gap and self._gap[0] >= RW_TIMEOUT_S and self._after < self.rate)
+
+    @staticmethod
+    async def _last_errors(stderr):
+        """Va letto sempre: con la pipe piena (una radio con tanti piccoli errori) ffmpeg si fermerebbe, muto."""
+        tail = b""
+        while data := await stderr.read(4096):
+            tail = (tail + data)[-20000:]
+        return tail
+
+    async def error(self):
+        """Gli ultimi messaggi di ffmpeg, quando è finito. Il nome del sito al posto degli URL, e prima di tagliare: mai un
+        pezzo di URL."""
+        text = re.sub(r"https?://[^\s'\"]*[^\s'\".:,;]", lambda m: site(m[0]), (await self._stderr).decode(errors="replace"))
+        return text.strip()[-300:]
+
+
 class ProcStream:
     """Musica: ffmpeg legge la sorgente (es. l'URL audio di YouTube) e la converte in MP3, che l'Echo sa suonare.
     ffmpeg parte quando l'Echo apre l'URL e si ferma quando l'Echo chiude o con close()."""
     media_type = "audio/mpeg"
 
-    def __init__(self, url, headers=None, seek=0.0, live=False):
+    def __init__(self, url, headers=None, seek=0.0, live=False, label="musica", duration=None):
         self.id = uuid.uuid4().hex
+        self.label, self.duration = label, duration
+        self.source = None
         self.url, self.headers, self.seek, self.live = url, headers or {}, seek, live
         self.created = time.monotonic()
         self.proc = None
@@ -126,26 +234,33 @@ class ProcStream:
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
         if self.headers:
             cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in self.headers.items())]
-        if self.url.startswith(("http://", "https://")):
-            cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+        cmd += http_options(self.url)
         if self.seek > 0 and not self.live:
             cmd += ["-ss", f"{self.seek:.1f}"]
-        return cmd + ["-i", self.url, "-vn", "-ac", "2", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "192k",
+        return cmd + ["-i", self.url, "-vn", "-ac", "2", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", f"{BITRATE * 8 // 1000}k",
                       "-f", "mp3", "pipe:1"]
 
     async def read(self):
         self.close()
         self.proc = proc = await asyncio.create_subprocess_exec(
             *self.command(), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        self.source = source = Source(proc, self.label, BITRATE)
+        sent = 0
         try:
-            while data := await proc.stdout.read(16384):
+            while data := await source.read(16384):
+                sent += len(data)
                 yield data
             await proc.wait()
-            if proc.returncode == 0:
+            at_end = self.duration and not self.live and self.seek + sent / BITRATE >= self.duration - 2
+            if proc.returncode == 0 and (at_end or not source.gave_up()):
                 self.finished = True
             else:
-                self.error = (await proc.stderr.read()).decode(errors="replace").strip()[-300:]
+                self.error = await source.error() or "la sorgente non manda più audio"
+        except Mute as e:
+            self.error = str(e)
         finally:
+            if not self.finished and not self.error and source.waited >= ECHO_WAIT_S:      # l'ha chiuso l'Echo, stanco di aspettare
+                self.error = f"nessun audio dalla sorgente per {source.waited:.0f} s"
             if proc.returncode is None:
                 proc.kill()
 

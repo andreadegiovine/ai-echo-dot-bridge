@@ -102,7 +102,8 @@ class Music:
 
     def _position(self):
         s = self.session
-        return s["position"] + (time.monotonic() - self.started_at if self.playing else 0)
+        lost = self.stream.source.silence() if self.stream and self.stream.source else 0.0
+        return s["position"] + (max(0.0, time.monotonic() - self.started_at - lost) if self.playing else 0)
 
     # ------------------------------------------------------------ comandi (tool, API)
 
@@ -112,7 +113,7 @@ class Music:
                         **(info or {})}
         if self.echo.busy():
             self.interrupted = True              # l'agente sta ancora rispondendo: parte a risposta finita
-            log.info("%s: musica \"%s\" in coda, parte dopo la risposta", self.echo.name, self.session["title"])
+            log.info("%s: musica \"%s\" in coda, parte dopo la risposta", self.echo.name, self._shown())
             self._schedule_resume()
         else:
             self.interrupted = False
@@ -151,15 +152,19 @@ class Music:
 
     # ------------------------------------------------------------ interno
 
+    def _shown(self):
+        return audio.shown(self.session["title"], self.session["url"])
+
     def _start(self):
         s = self.session
-        self.stream = audio.ProcStream(s["url"], s["headers"], s["position"], s["live"])
+        self.stream = audio.ProcStream(s["url"], s["headers"], s["position"], s["live"],
+                                        f"{self.echo.name}: \"{self._shown()}\" da {audio.site(s['url'])}", s.get("duration"))
         self.echo.cli.media_player_command(self.echo.media_player().key, media_url=self.echo.url(self.stream.path),
                                            announcement=False)
         self.started_at, self.playing = time.monotonic(), True
         self.saved.save(s)
         self.media_idle.clear()
-        log.info("%s: musica \"%s\"%s", self.echo.name, s["title"],
+        log.info("%s: musica \"%s\"%s", self.echo.name, self._shown(),
                  f" da {s['position']:.0f} s" if s["position"] > 1 and not s["live"] else "")
 
     def _halt(self, stop_echo=False):
@@ -248,9 +253,9 @@ class Music:
             return                               # nel frattempo è partita una richiesta (on_run_start) o altro
         stream = self.stream
         self._halt()
-        title = self.session["title"]
+        title, name = self.session["title"], self._shown()
         if stream and stream.finished:
-            log.info("%s: brano finito: %s", self.echo.name, title)
+            log.info("%s: brano finito: %s", self.echo.name, name)
             self.session, self.reason = None, "finished"
             self.saved.save(None)
             self._event("finished", title)

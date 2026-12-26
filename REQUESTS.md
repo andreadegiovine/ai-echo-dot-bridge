@@ -386,6 +386,8 @@ lo permette: due strumenti simili lo confondono.
 | Trascini la barra sullo schermo | riparte da lì; in pausa resta in pausa; fino in fondo, il brano finisce | – |
 | Il brano finisce | `idle`, e al webhook l'evento `finished` | uguale |
 | La sorgente non si apre (URL scaduto, 403) | `idle`, e al webhook l'evento `error` | uguale |
+| La sorgente smette di mandare audio senza chiudere | resta `playing`; dopo 10 s il bridge si ricollega e la musica continua da dov'era | uguale |
+| Resta muta anche ricollegandosi | entro 60 s `idle` con `reason: error`, e al webhook l'evento `error` | uguale, dopo 15 s |
 
 - **Dopo "Alexa, stop" il tool non deve mandare altri brani.** Passa al successivo solo con l'evento `finished`, oppure,
   se controlli lo stato, solo con `state: idle` **e** `reason: finished`. Con `paused`, con `idle` per altri motivi o se

@@ -498,6 +498,8 @@ Perché passare dal bridge e non dare l'URL all'Echo direttamente:
 
 - **Il firewall dell'Echo** lo lascia parlare solo con la rete locale, quindi non può scaricare da YouTube.
 - **I formati:** YouTube dà Opus o AAC. Il bridge decodifica con ffmpeg.
+- **Le interruzioni:** se la sorgente chiude, o smette di mandare audio per 10 s senza chiudere, il bridge si ricollega e continua
+  da dov'era (una radio, dal punto in cui è). Se resta muta per 60 s dà errore, così la coda può andare avanti.
 - **Come Alexa, la musica si abbassa e non si ferma.** Il bridge fa da server di musica per il lettore Sendspin
   dell'Echo, il protocollo di Music Assistant (con la stessa libreria, `aiosendspin`). È il lettore nativo di hassmic:
   quando dici "Alexa" o arriva un annuncio l'Echo abbassa la musica da solo (16 dB, "Music ducking" nella sua pagina
@@ -562,6 +564,7 @@ Assistant) non compaiono. Se manca, il motivo è nel log: `niente copertina da �
 | Si accende ma `non hai detto niente` | Volume della voce o `VAD_MODE=1` (0 = sente di più, 3 = di meno); aumenta `NO_SPEECH_S` |
 | Taglia la frase a metà | Aumenta `SILENCE_MS` (1000–1200); se cali di voce a fine frase, `VAD_RANGE_DB=12` |
 | Trascrizioni sbagliate, inizio della frase tagliato, "avanti" ignorato | vedi [Se capisce male](#se-capisce-male) |
+| La musica si ferma per qualche secondo | `journalctl -u echo-bridge \| grep "dalla sorgente\|ripreso"`: la sorgente ha smesso di mandare audio; la riga dice quale sito e per quanto |
 | Risposta lenta | `journalctl -u echo-bridge`: guarda dopo quanto arriva `risposta:`. Di solito è l'agente, quindi disattiva il "thinking" |
 | Errore STT o TTS | `journalctl -u wyoming-whisper -u wyoming-piper` |
 | Log dell'Echo | `adb shell cat /data/local/hassmic/boot.log` (USB, oppure `scripts/adb-wifi.sh <ip-echo>`) |
