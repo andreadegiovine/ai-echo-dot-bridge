@@ -84,7 +84,7 @@ class Setup:
                                                stderr=subprocess.DEVNULL)
 
     def start_bridge(self, hosts=None, run=("-m", "echobridge"), **extra):
-        env = dict(os.environ, ECHO_HOSTS=hosts or f"127.0.0.1:{self.port}", STATE_DIR=os.path.join(self.dir, "bridge-state"),
+        env = dict({"VOICE_ISOLATION": "0", **os.environ}, ECHO_HOSTS=hosts or f"127.0.0.1:{self.port}", STATE_DIR=os.path.join(self.dir, "bridge-state"),
                    HTTP_PORT=str(self.http_port), HTTP_HOST="127.0.0.1", PUBLIC_HOST="127.0.0.1",
                    LLM_URL="http://127.0.0.1:18080/v1/chat/completions", TIMEZONE="Europe/Rome", **extra)
         self.procs["bridge"] = subprocess.Popen([sys.executable, *run], cwd=ROOT, env=env,

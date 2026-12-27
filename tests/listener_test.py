@@ -78,6 +78,13 @@ async def main():
         ok = (abs(got - len(x) / 16000) < 0.7 and late < c.SILENCE_MS / 1000 + 0.3 and not ended) if want else got == 0
         bad += not ok
         print("ok  " if ok else "FAIL", f"{name}: {got:.1f} s su {len(voice) / 16000:.1f}, chiuso {late:.1f} s dopo")
+    fade = np.ones(len(x))                                       # calando di voce: l'ultimo mezzo secondo 11 dB più piano
+    end = len(x) - np.argmax(np.abs(x[::-1]) > 500)
+    fade[end - 8000:] = 10 ** (-11 / 20)
+    got, late, _ = await listen(x * fade, 0)
+    ok = got > (await listen(x, 0))[0] - 0.2
+    bad += not ok
+    print("ok  " if ok else "FAIL", f"voce che cala a fine frase: {got:.1f} s su {len(x) / 16000:.1f}")
     return bad + await early()
 
 sys.exit(bool(asyncio.run(main())))

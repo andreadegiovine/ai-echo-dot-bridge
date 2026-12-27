@@ -141,7 +141,8 @@ Lo script:
 | `wyoming` 1.11.0 | protocollo per parlare con Whisper e Piper (e con l'Echo in modalità Wyoming) |
 | `wyoming-faster-whisper` 3.9.1 | server STT: fa girare Parakeet (predefinito) o Whisper |
 | `transcribe-cpp` 0.6.0 | solo con `STT=qwen`: motore di Qwen3-ASR |
-| `sherpa-onnx` 1.13.8 | motore di Parakeet v3 |
+| `sherpa-onnx` 1.13.8 | motore di Parakeet v3; riconosce chi parla |
+| `voxlock` 1.4.0 | toglie le altre voci mentre parli |
 | `wyoming-piper` 2.5.4 | server TTS (Piper) |
 | `num2words` 0.5.14 | numeri in parole per le altre voci |
 | `pysilero-vad` 3.4.1 | rileva quando hai smesso di parlare |
@@ -569,7 +570,8 @@ Assistant) non compaiono. Se manca, il motivo è nel log: `niente copertina da �
 | Risponde ma non si sente niente | l'Echo deve raggiungere il container sulla porta 8124; con più schede di rete imposta `PUBLIC_HOST` |
 | L'agente non vede gli strumenti | indirizzo `http://<ip-echo-bridge>:8124/mcp` nel client MCP dell'agente, e `API_TOKEN` se impostato |
 | Si accende ma `non hai detto niente` | Volume della voce o `VAD_MODE=1` (0 = sente di più, 3 = di meno); aumenta `NO_SPEECH_S` |
-| Taglia la frase a metà | Aumenta `SILENCE_MS` (1000–1200); se cali di voce a fine frase, `VAD_RANGE_DB=12` |
+| Taglia la frase a metà | Aumenta `SILENCE_MS` (1000–1200) |
+| Sbaglia con la TV o altre persone | vedi [Con TV, musica o altre persone](#con-tv-musica-o-altre-persone) |
 | Trascrizioni sbagliate, inizio della frase tagliato, "avanti" ignorato | vedi [Se capisce male](#se-capisce-male) |
 | La musica si ferma per qualche secondo | `journalctl -u echo-bridge \| grep "dalla sorgente\|ripreso"`: la sorgente ha smesso di mandare audio; la riga dice quale sito e per quanto |
 | Risposta lenta | `journalctl -u echo-bridge`: guarda dopo quanto arriva `risposta:`. Di solito è l'agente, quindi disattiva il "thinking" |
@@ -612,11 +614,55 @@ Le 8 registrazioni sono servite anche a scegliere il metodo: con altre voci e al
 **E un LLM che ascolta l'audio da solo?** Provati con llama.cpp sulle stesse 8 registrazioni: Gemma 4 E4B 3, Gemma 4 12B 3 (e inventa
 richieste mai fatte), Qwen3-Omni 30B-A3B 3. Conviene tenere separati riconoscimento e agente.
 
+#### Con TV, musica o altre persone
+
+Il bridge riconosce la voce di chi ha detto "Alexa" e da lì segue solo quella ([`isolate.py`](echobridge/isolate.py)). È
+acceso di suo (`VOICE_ISOLATION=1`), tutto locale, e non c'è niente da registrare:
+
+1. **Impara da solo.** Ogni richiesta senza altri suoni diventa un campione della voce di chi l'ha fatta. Il ronzio della
+   stanza va bene; TV, musica e altre persone no, e quelle registrazioni vengono scartate. Al primo avvio usa anche le richieste già
+   salvate con `SAVE_AUDIO`. Ogni persona è pronta dopo 3 campioni (3 secondi di voce in tutto).
+2. **Riconosce chi parla** dopo circa un secondo di voce. Chi non conosce, per esempio un ospite, viene ascoltato come prima.
+3. **Capisce quando hai finito tu**, anche se la TV continua a parlare: quello che dice dopo non finisce più nella richiesta.
+4. **Toglie le altre voci** dall'audio da trascrivere, mentre parli, quindi senza farti aspettare. Con musica e rumori usa l'audio
+   originale: lì le prove dicono che togliere peggiora.
+
+Parole sbagliate, dal microfono al testo con `STT=cohere`, stessi audio prima e dopo (tra parentesi le frasi del tutto giuste):
+
+| Sottofondo | Prima | Con l'isolamento |
+|---|---|---|
+| Un'altra persona, 5 dB più piano di te | 36% (6 su 16) | **16%** (6 su 16) |
+| Un'altra persona, forte quanto te | 89% (1 su 16) | **60%** (3 su 16) |
+| Un'altra persona, 10–15 dB più piano, su registrazioni vere di un Echo Show 8 | 47% (6 su 14) | **33%** (9 su 14) |
+| Una canzone, 5 dB più piano | 18% (5 su 16) | 20% (5 su 16) |
+| Silenzio | 10% (20 su 32) | **5%** (22 su 32) |
+
+Sono poche frasi, con il sottofondo aggiunto al computer: brani di audiolibri in una stanza simulata, più difficili dei comandi di casa,
+e la riga "vere" è di una persona sola. Il guadagno è con chi parla; con la musica non cambia niente o si perde qualche frase.
+
+- **Per partire bene:** ogni persona di casa faccia 4 o 5 richieste a TV spenta. Dal log, `journalctl -u echo-bridge | grep "campion\|riconosco"`:
+
+  ```text
+  isolamento della voce: campione 3 di voce-1
+  riconosco voce-1 (0.64), altre voci, -6 dB: isolata
+  ```
+- **I campioni** sono in `/var/lib/echo-bridge/state/voci`, una cartella per persona, al massimo 12 a testa. Sono registrazioni
+  di voci: restano nel container. Puoi rinominare una cartella (`voce-1` in `marta`) o cancellarla; poi `systemctl restart echo-bridge`.
+- **Costa** 105 MB da scaricare al primo avvio, circa 270 MB di RAM, e mezzo core solo mentre parli. Se il processore non sta al passo, la
+  richiesta continua senza isolamento e il log lo dice.
+- **Limiti:** con la TV forte quanto te si sbaglia ancora. Aiuta molto abbassarla all'ascolto: con `EVENT_WEBHOOK` il tuo server
+  riceve la wake word e può farlo. Funziona meglio con "Wake word in the request" acceso (punto 1): c'è più voce da riconoscere.
+- `VOICE_ISOLATION=0` lo spegne, e non impara più niente.
+
+Usa [VoxLock](https://huggingface.co/arbazsiddiqui/voxlock) per isolare e
+[CAM++](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) per riconoscere chi parla, entrambi Apache 2.0.
+
 #### Quando finisci di parlare
 
-La fine della frase è riconosciuta da una rete neurale (Silero): il ronzio della stanza non allunga più la richiesta, e
-nemmeno chi parla più piano di te di almeno `VAD_RANGE_DB` (8 dB; la TV a volume normale). Con la TV forte quanto te non
-basta: abbassala all'ascolto con `EVENT_WEBHOOK`, o prova **Voice › Requests › End of request** nella pagina dell'Echo.
+La fine della frase è riconosciuta da una rete neurale (Silero): il ronzio della stanza non allunga la richiesta, e
+nemmeno chi parla più piano di te di almeno `VAD_RANGE_DB` (8 dB; la TV a volume normale). Se cali di voce a fine frase,
+invece, sei ancora tu. Con la TV forte quanto te serve l'isolamento qui sopra, oppure prova **Voice › Requests › End of request** nella
+pagina dell'Echo.
 
 Con `STT=cohere` la trascrizione comincia già alla prima pausa, mentre il bridge aspetta di capire se hai finito: se riprendi a
 parlare la interrompe e ricomincia. Con gli altri motori è spenta, perché non si possono interrompere e ti farebbero

@@ -72,6 +72,16 @@ jobs:
           .venv/bin/python tests/planner_test.py
           ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/wake_pause_test.py
 
+      - name: Cache dei modelli per isolare la voce
+        uses: actions/cache@v4
+        with:
+          path: isolamento
+          key: isolamento-${{ hashFiles('echobridge/isolate.py') }}
+          restore-keys: isolamento-
+
+      - name: Isolamento della voce
+        run: ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/isolate_test.py "$PWD/isolamento"
+
       - name: Test end-to-end (modalità Wyoming)
         run: bash tests/ci.sh "$PWD/hassmic-host" "$PWD/.venv"
 

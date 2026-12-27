@@ -47,7 +47,10 @@ async def run(parts):
 CASES = [([(0.5, "Alexa."), (1.5, "Accendi la luce.")], ["Accendi la luce."]),
          ([(0.8, "Alex avanti.")], ["avanti."]),
          ([(2.0, "Alexa, che ore sono?")], ["che ore sono?"]),
-         ([(0.5, "Alexa.")], [])]
+         ([(0.5, "Alexa.")], []),
+         ([(0.5, "Grazie."), (1.5, "Che ore sono?")], ["Che ore sono?"]),        # inventato sul sottofondo
+         ([(0.8, "Alexa, grazie.")], ["grazie."]),                               # detto davvero
+         ([(0.8, "Alexa, grazie mille."), (0.3, "")], ["grazie mille."])]
 bad = 0
 for parts, want in CASES:
     got = asyncio.run(run(parts))

@@ -4,6 +4,8 @@ wyoming-faster-whisper==3.9.1
 # riconoscimento vocale Parakeet (predefinito) dentro wyoming-faster-whisper
 sherpa-onnx==1.13.8
 wyoming-piper==2.5.4
+# isolamento della voce (echobridge/isolate.py): toglie le altre voci mentre parli
+voxlock==1.4.0
 # numeri in parole per le voci sherpa-onnx (echobridge/tts_server.py)
 num2words==0.5.14
 # quando cominci e finisci di parlare (rete neurale Silero)

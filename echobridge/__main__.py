@@ -3,6 +3,7 @@ import asyncio
 import logging
 
 from . import config as c
+from . import isolate
 from .esphome_echo import EsphomeEcho
 from .hub import Hub
 from .planner import now_local
@@ -24,6 +25,7 @@ async def main():
              c.STT_URI, c.TTS_URI, c.TTS_VOICE, c.LLM_URL)
     now_local()                                                   # avvisa subito se TIMEZONE è sbagliato
     hub.spawn(prepare_phrases())
+    isolate.start()
     tasks = [e.serve_forever() for e in hub.echos]
     if any(t.proto == "esphome" for t in c.ECHOS):
         from .server import serve
