@@ -3,6 +3,7 @@
 L'Echo scarica la risposta da un URL (come fa con Home Assistant) e la suona mentre arriva. Il WAV parte appena c'è
 la prima frase; la lunghezza nell'intestazione è "sconosciuta" (hassmic legge fino alla fine della connessione)."""
 import asyncio
+import collections
 import logging
 import re
 import struct
@@ -155,10 +156,10 @@ class Mute(Exception):
 
 class Source:
     """L'audio che esce da ffmpeg, con il conto di quanto lo si aspetta: una sorgente può ammutolire senza chiudere.
-    rate: byte al secondo; on_mute: chiamata quando l'audio manca da MUTE_LOG_S."""
+    rate: byte al secondo."""
 
-    def __init__(self, proc, label, rate, on_mute=None):
-        self.stdout, self.label, self.rate, self.on_mute = proc.stdout, label, rate, on_mute
+    def __init__(self, proc, label, rate):
+        self.stdout, self.label, self.rate = proc.stdout, label, rate
         self._stderr = asyncio.get_running_loop().create_task(self._last_errors(proc.stderr))
         self.waited = 0.0                         # quanto è durata l'ultima attesa
         self._ends = None                         # quando finisce di suonare l'audio arrivato finora
@@ -191,8 +192,6 @@ class Source:
         except asyncio.TimeoutError:
             log.warning("%s: nessun audio dalla sorgente da %d s", self.label, MUTE_LOG_S)
         self._mute = True
-        if self.on_mute:
-            self.on_mute()
         try:
             return await asyncio.wait_for(self.stdout.read(n), MUTE_MAX_S - MUTE_LOG_S)
         except asyncio.TimeoutError:
@@ -220,6 +219,56 @@ class Source:
         pezzo di URL."""
         text = re.sub(r"https?://[^\s'\"]*[^\s'\".:,;]", lambda m: site(m[0]), (await self._stderr).decode(errors="replace"))
         return text.strip()[-300:]
+
+
+class ReadAhead:
+    """Legge una Source in anticipo, fino a max_s secondi, così i suoi rallentamenti non si sentono."""
+    WINDOW_S = 10                                 # su quanto si misura la velocità della sorgente
+
+    def __init__(self, source, max_s):
+        self.source, self.limit = source, int(max_s * source.rate)
+        self.data, self.error, self.done = bytearray(), None, False
+        self._news, self._room = asyncio.Event(), asyncio.Event()
+        self._got = collections.deque()           # (quando, byte arrivati)
+        self.task = asyncio.get_running_loop().create_task(self._run())
+
+    async def _run(self):
+        try:
+            while data := await self.source.read(65536):
+                self.data += data
+                self._got.append((time.monotonic(), len(data)))
+                while self._got[0][0] < time.monotonic() - self.WINDOW_S:
+                    self._got.popleft()
+                self._news.set()
+                while len(self.data) >= self.limit:
+                    self._room.clear()
+                    await self._room.wait()
+        except Exception as e:                    # noqa: BLE001 - la rilancia take(), dopo l'audio già arrivato
+            self.error = e
+        finally:
+            self.done = True
+            self._news.set()
+
+    async def take(self, n, ready=0, timeout=None) -> bytes:
+        """n byte, appena ce ne sono almeno ready: meno solo a fine audio, poi b"". TimeoutError se non arrivano in tempo."""
+        async with asyncio.timeout(timeout):
+            while len(self.data) < max(n, ready) and not self.done:
+                self._news.clear()
+                await self._news.wait()
+        if self.error and not self.data:
+            raise self.error
+        data = bytes(self.data[:n])
+        del self.data[:n]
+        self._room.set()
+        return data
+
+    def speed(self) -> float:
+        """Secondi di audio arrivati per ogni secondo, negli ultimi WINDOW_S. Ha senso solo quando la scorta è vuota."""
+        since = time.monotonic() - self.WINDOW_S
+        return sum(n for t, n in self._got if t >= since) / self.source.rate / self.WINDOW_S
+
+    def close(self):
+        self.task.cancel()
 
 
 class ProcStream:

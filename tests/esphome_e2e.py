@@ -850,7 +850,8 @@ async def phase_i():
 class MuteSource:
     """Sorgente che dopo i primi secondi ammutolisce senza chiudere la connessione. Percorsi:
     /una/song.webm: file con Range, al ricollegamento va avanti; /una/live.mp3: diretta senza lunghezza, idem;
-    /muta/...: al ricollegamento risponde, ma non manda più niente; /breve/short.mp3: 3 s, senza intoppi."""
+    /muta/...: al ricollegamento risponde, ma non manda più niente; /breve/...: senza intoppi;
+    /lenta/...: dopo i primi secondi manda l'audio a metà della velocità di ascolto."""
 
     def __init__(self, port):
         import http.server, threading
@@ -858,6 +859,8 @@ class MuteSource:
         for name, secs, codec in (("song.webm", 120, ["-c:a", "libopus", "-b:a", "96k"]), ("live.mp3", 120, ["-b:a", "128k"]), ("short.mp3", 3, [])):
             subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"sine=frequency=330:duration={secs}", "-ac", "2",
                             *codec, os.path.join(self.www, name)], check=True)
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.6:duration=60:sample_rate=48000",
+                        "-ac", "2", "-c:a", "libopus", "-b:a", "96k", os.path.join(self.www, "rumore.webm")], check=True)
         me = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -879,6 +882,10 @@ class MuteSource:
                 stop = len(data) if mode == "breve" or again and mode == "una" else at if again else at + few
                 try:
                     self.wfile.write(data[at:stop]); self.wfile.flush()
+                    while mode == "lenta" and stop < len(data):
+                        time.sleep(0.2)
+                        at, stop = stop, stop + len(data) // 120 // 10
+                        self.wfile.write(data[at:stop]); self.wfile.flush()
                     if stop < len(data):
                         time.sleep(300)
                 except OSError:
@@ -911,7 +918,24 @@ def http_json(port, path, body=None, **headers):
         return js.loads(e.read())
 
 
-async def mute_setup(port, http_port, **bridge):
+async def narrow_link(port, to, kbps):
+    """Verso l'Echo passano solo kbps, come con un Wi-Fi scarso."""
+    import socket
+    async def serve(r, w):
+        r2, w2 = await asyncio.open_connection("127.0.0.1", to)
+        async def pump(a, b, rate=0):
+            while d := await a.read(2048):
+                await asyncio.sleep(len(d) * 8 / 1000 / rate if rate else 0)
+                b.write(d); await b.drain()
+        tasks = [asyncio.create_task(pump(r, w2, kbps)), asyncio.create_task(pump(r2, w))]
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for x in (*tasks, w, w2): x.cancel() if x in tasks else x.close()
+    sock = socket.socket(); sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384); sock.bind(("127.0.0.1", port))
+    return await asyncio.start_server(serve, sock=sock, limit=4096)
+
+
+async def mute_setup(port, http_port, echo_port=None, **bridge):
     """Echo (con lo schermo, se Sendspin), bridge e webhook per le fasi J e K."""
     import json as js, urllib.request
     s, hooks = Setup(port, http_port, False), []
@@ -928,7 +952,7 @@ async def mute_setup(port, http_port, **bridge):
         open(runner, "w").write(f"#!/bin/sh\nexec {sys.executable} {HERE}/fake_ui.py {ui} {fifo}\n"); os.chmod(runner, 0o755)
         s.start_echo("Echo Show", ("-z", str(port + 1)), {"HASSMIC_MUSIC": os.path.join(s.dir, "music.raw"), "HASSMIC_OUTPUT_LATENCY_MS": "0",
                                                           "HASSMIC_SCREEN": runner}, HOST_BIN + "-screen")
-        bridge = {**bridge, "SENDSPIN_ECHO_PORT": str(port + 1), "SENDSPIN_SERVER_PORT": str(http_port + 2)}
+        bridge = {**bridge, "SENDSPIN_ECHO_PORT": str(echo_port or port + 1), "SENDSPIN_SERVER_PORT": str(http_port + 2)}
     await asyncio.sleep(1.5); s.start_bridge(FOLLOWUP="0", EVENT_WEBHOOK=f"http://127.0.0.1:{http_port + 1}/hook", **bridge)
     ok = await wait_for(lambda: ("collegato a" if bridge.get("SENDSPIN") == "0" else "lettore Sendspin abbinato") in read(s.bridge_log), 25)
     check(ok, "collegato")
@@ -1113,6 +1137,45 @@ async def phase_m():
         shutil.rmtree(s.dir, ignore_errors=True)
 
 
+async def phase_n():
+    print("== N. musica senza scatti: bridge fermo per poco, sorgente lenta, Wi-Fi scarso")
+    import signal as sig
+    src = MuteSource(18490); s, api, hooks, srv = await mute_setup(17011, 18500)
+    link = await narrow_link(17023, 17022, 400); s2, api2, _, srv2 = await mute_setup(17021, 18510, echo_port=17023)
+    def silences(x, start):                                       # secondi muti nella musica scritta dall'Echo
+        d = np.fromfile(os.path.join(x.dir, "music.raw"), dtype="<i2")[start // 2:].astype(float); n = len(d) // 1920
+        return round(float((np.sqrt((d[:n * 1920].reshape(n, 1920) ** 2).mean(axis=1)) < 80).sum()) * 0.02, 2)
+    size = lambda x: os.path.getsize(p) if os.path.exists(p := os.path.join(x.dir, "music.raw")) else 0
+    blog, blog2 = (lambda: read(s.bridge_log)), (lambda: read(s2.bridge_log))
+    try:
+        api({"url": src.url + "breve/song.webm", "title": "Lunga"}); api2({"url": src.url + "breve/rumore.webm", "title": "Rumore"})
+        await wait_for(lambda: size(s) > 192000, 15); await asyncio.sleep(3); start = size(s)
+        s.procs["bridge"].send_signal(sig.SIGSTOP); await asyncio.sleep(3); s.procs["bridge"].send_signal(sig.SIGCONT)
+        await asyncio.sleep(3)
+        check(size(s) - start > 5 * 192000 and silences(s, start) == 0, f"bridge fermo per 3 s: non si sente ({silences(s, start)} s muti)")
+
+        check(await wait_for(lambda: "il Wi-Fi non regge" in blog2(), 10) and await wait_for(lambda: "stream start (opus)" in read(s2.echo_log), 10),
+              "Wi-Fi scarso: passa a Opus")
+        await asyncio.sleep(5); start2 = size(s2)
+
+        api({"url": src.url + "lenta/song.webm", "title": "Lenta"})
+        check(await wait_for(lambda: "troppo piano" in blog(), 30), "sorgente lenta: avviso nel log")
+        await asyncio.sleep(1); p, start = api()["position"], size(s)
+        check(size(s2) - start2 > 5 * 192000 and silences(s2, start2) == 0, f"e con Opus la musica torna pulita ({silences(s2, start2)} s muti)")
+        await asyncio.sleep(3); st = api()
+        check(st["state"] == "playing" and st["position"] == p and size(s) == start, f"la barra aspetta con la musica: {st['position']} s")
+        check(await wait_for(lambda: size(s) > start + 4 * 192000, 20) and silences(s, start + 96000) == 0,
+              f"poi riparte senza scatti ({silences(s, start + 96000)} s muti)")
+        check(p + 3 <= api()["position"] <= p + 6, f"e la barra da dov'era: {p} -> {api()['position']} s")
+        check(size(s) and blog().count("troppo piano") == 1, "un avviso solo")
+        api({"action": "stop"}); check("Traceback" not in blog() + blog2(), "nessun errore nel log")
+    finally:
+        s.close(); s2.close(); srv.close(); srv2.close(); link.close(); src.close()
+        if FAILED:
+            print("--- bridge ---\n" + blog()[-2500:] + "\n--- bridge 2 ---\n" + blog2()[-2500:])
+        shutil.rmtree(s.dir, ignore_errors=True); shutil.rmtree(s2.dir, ignore_errors=True)
+
+
 async def main():
     if os.environ.get("ONLY"):
         await globals()["phase_" + os.environ["ONLY"]]()
@@ -1134,6 +1197,7 @@ async def main():
     await phase_k()
     await phase_l()
     await phase_m()
+    await phase_n()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 

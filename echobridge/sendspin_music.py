@@ -14,10 +14,13 @@ import asyncio
 import base64
 import logging
 import os
+import socket
+import sys
 import time
 from dataclasses import replace
 
-from aiosendspin.models.types import MediaCommand, PairMethod
+import aiohttp
+from aiosendspin.models.types import AudioCodec, MediaCommand, PairMethod
 from aiosendspin.noise import FileServerPairingStore, Identity, decode_psk_token
 from aiosendspin.noise.pairing import PairingAttempt
 from aiosendspin.server import AudioFormat, SendspinServer
@@ -33,13 +36,26 @@ log = logging.getLogger("echo-bridge")
 RATE, CH = 48000, 2
 CHUNK = RATE // 10 * CH * 2                    # 100 ms di PCM s16le stereo
 FMT = AudioFormat(sample_rate=RATE, bit_depth=16, channels=CH)
-BUFFER_US = 1_000_000                          # quanto audio tenere in viaggio verso l'Echo
+BUFFER_US = 5_000_000                          # quanto audio tenere sull'Echo: copre gli intoppi del Wi-Fi e del bridge (ne accetta 10 s)
+READ_AHEAD_S = 60                              # quanto audio tenere qui: copre quelli della sorgente
+DRY_S = 0.3                                    # scorta finita: si ferma la barra e si aspetta di averne altra
+REFILL_S = (5, 10, 20)                         # quanta, la prima volta, la seconda e poi
+LAG_S, SLOW_LINK_S = 1.5, 2                    # audio che l'Echo non ha ancora ricevuto, e per quanto: il Wi-Fi non regge
 OFFLINE_S = 10                                 # Echo sparito mentre suona: oltre, in pausa dov'era
 KEEP_S = 10                                    # a brano finito lo schermo aspetta il prossimo, poi si svuota
 
 
 class Offline(Exception):
     """L'Echo non c'è più da OFFLINE_S."""
+
+
+def short_queue(addr):
+    """Una connessione in cui il sistema non accetta più di così oltre a quello in viaggio (di suo arriva a qualche MB): solo
+    così si vede se il Wi-Fi non sta al passo, e l'audio in ritardo si può scartare invece di mandarlo inutilmente."""
+    s = socket.socket(*addr[:3])
+    if sys.platform == "linux":
+        s.setsockopt(socket.IPPROTO_TCP, 25, 16384)               # TCP_NOTSENT_LOWAT: in Python non ha un nome
+    return s
 
 
 class SendspinHub:
@@ -61,7 +77,10 @@ class SendspinHub:
                     with open(os.open(idp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                         f.write(base64.b64encode(ident.private_bytes).decode() + "\n")
                 store = await FileServerPairingStore.open(os.path.join(c.STATE_DIR, "sendspin_pairings.json"))
-                self.server = SendspinServer(asyncio.get_running_loop(), ident, "ai-echo-dot-bridge", pairing_store=store)
+                web = aiohttp.ClientSession(connector=aiohttp.TCPConnector(socket_factory=short_queue),
+                                            timeout=aiohttp.ClientTimeout(total=30))
+                self.server = SendspinServer(asyncio.get_running_loop(), ident, "ai-echo-dot-bridge", pairing_store=store,
+                                             client_session=web)
                 await self.server.start_server(port=c.SENDSPIN_SERVER_PORT, host=c.HTTP_HOST, discover_clients=False)
                 log.info("server di musica Sendspin pronto (porta %d)", c.SENDSPIN_SERVER_PORT)
             return self.server
@@ -83,6 +102,7 @@ class SendspinMusic:
         self._cover_url = None                                    # quella sullo schermo, o in arrivo
         self._clear_timer = None
         self._started_at = 0.0
+        self._slow_links = 0                                      # brani in cui il Wi-Fi non ha retto il FLAC
         self._sent_s = 0.0
         self._group = None
 
@@ -317,6 +337,19 @@ class SendspinMusic:
             cmd += ["-ss", f"{s['position']:.1f}"]
         return cmd + ["-i", s["url"], "-vn", "-ac", str(CH), "-ar", str(RATE), "-f", "s16le", "pipe:1"]
 
+    @staticmethod
+    def _on_echo(client) -> float:
+        """Secondi di audio già arrivati all'Echo e non ancora suonati."""
+        role = client.role("player@v1")
+        tracker = role.get_buffer_tracker() if role is not None else None
+        return tracker.buffered_horizon_us() / 1e6 if tracker is not None else BUFFER_US / 1e6
+
+    @staticmethod
+    def _codec(client, codec) -> bool:
+        """None: quello preferito dall'Echo, FLAC."""
+        role = client.role("player@v1")
+        return role is not None and role.set_preferred_format(None, codec)
+
     async def _feed(self, client, s):
         async with self._stream_lock:
             await self._stream(client, s)
@@ -329,31 +362,39 @@ class SendspinMusic:
         name = audio.shown(s["title"], s["url"])
         away = None                                               # l'Echo non c'è: (da quando, posizione del brano)
         resync = True                                             # la barra parte, o riparte, dal prossimo audio mandato
+        ends_us = 0                                               # quando finisce di suonare l'audio mandato
+        refill = dry = 0                                          # quanto audio aspettare prima di ripartire; quante volte è finito
+        behind = None                                             # da quando l'Echo riceve più piano di quanto suona
+        label = f'{self.echo.name}: "{name}" da {audio.site(s["url"])}'
+        source = audio.Source(proc, label, RATE * CH * 2)
+        ahead = audio.ReadAhead(source, READ_AHEAD_S)
 
-        def on_mute():
-            nonlocal resync
-            resync = True
-            if self._sent_s:
-                try:
-                    self._freeze(self._position())                # la barra aspetta; lo stato resta "playing"
-                except Exception:                                 # noqa: BLE001 - lo schermo non deve fermare la musica
-                    log.exception("%s: barra del tempo non fermata", self.echo.name)
-
-        source = audio.Source(proc, f'{self.echo.name}: "{name}" da {audio.site(s["url"])}', RATE * CH * 2, on_mute)
+        def left():
+            return (ends_us - self.server.clock.now_us()) / 1e6
         try:
+            opus = self._slow_links > 1 and self._codec(client, AudioCodec.OPUS)     # una volta può essere un caso
+            if not opus:
+                self._codec(client, None)
             stream = group.start_stream()
-            pending = b""
-            while True:
-                data = await source.read(CHUNK)
-                if not data:
-                    break
-                pending += data
-                if len(pending) < CHUNK:
+            while (proc.returncode or 0) in range(255):           # fermato dal sistema: si salva subito dov'era, senza finire la scorta
+                try:
+                    data = await ahead.take(CHUNK, refill, None if resync else max(0.0, left() - DRY_S))
+                except asyncio.TimeoutError:                      # l'audio sta per finire: meglio una pausa che gli scatti
+                    resync, wait_s = True, REFILL_S[min(dry, len(REFILL_S) - 1)]
+                    refill, dry = wait_s * RATE * CH * 2, dry + 1
+                    log.warning("%s: la sorgente manda l'audio troppo piano (%.1f volte la velocità di ascolto): aspetto %d s di scorta",
+                                label, ahead.speed(), wait_s)
+                    try:
+                        self._freeze(s["position"] + self._sent_s)         # la barra aspetta; lo stato resta "playing"
+                    except Exception:                             # noqa: BLE001 - lo schermo non deve fermare la musica
+                        log.exception("%s: barra del tempo non fermata", self.echo.name)
                     continue
-                n = len(pending) // 4 * 4
-                stream.prepare_audio(pending[:n], FMT)
-                pending = pending[n:]
+                refill, n = 0, len(data) // 4 * 4
+                if not n:
+                    break
+                stream.prepare_audio(data[:n], FMT)
                 heard_us = await stream.commit_audio()
+                ends_us = heard_us + n * 1_000_000 // (RATE * CH * 2)
                 if resync:                                        # la posizione vale da quando si sente
                     resync = False
                     self._started_at = time.monotonic() + (heard_us - self.server.clock.now_us()) / 1e6 - self._sent_s
@@ -363,6 +404,14 @@ class SendspinMusic:
                         log.exception("%s: dati del brano non mandati allo schermo", self.echo.name)
                 self._sent_s += n / (RATE * CH * 2)
                 await stream.sleep_to_limit_buffer(BUFFER_US)
+                if left() - self._on_echo(client) < LAG_S:
+                    behind = None
+                elif behind is None:
+                    behind = time.monotonic()
+                elif not opus and time.monotonic() - behind > SLOW_LINK_S and client.is_connected:
+                    opus, self._slow_links = True, self._slow_links + 1
+                    log.warning("%s: il Wi-Fi non regge la musica in FLAC: %s", self.echo.name,
+                                "passo a Opus, più leggero" if self._codec(client, AudioCodec.OPUS) else "si sentirà a scatti")
                 if client.is_connected:
                     away = None
                 elif away is None:
@@ -375,7 +424,7 @@ class SendspinMusic:
             if proc.returncode == 0 and source.gave_up() and not at_end:
                 error = await source.error() or "la sorgente non manda più audio"
             elif proc.returncode == 0 and self._sent_s > 0:
-                await asyncio.sleep(BUFFER_US / 1e6 + 0.3)        # quello che è ancora in viaggio
+                await asyncio.sleep(max(0.0, left()) + 0.3)       # quello che è ancora in viaggio
                 finished = True
             elif proc.returncode == 0 and s["position"] > 0 and not s["live"]:
                 finished = True                                   # spostato oltre l'ultimo pezzo di audio
@@ -388,6 +437,7 @@ class SendspinMusic:
         except Exception as e:                                    # noqa: BLE001
             error = str(e)
         finally:
+            ahead.close()
             code = proc.returncode                                # None: ancora vivo, lo chiudiamo noi
             if code is None:
                 proc.kill()

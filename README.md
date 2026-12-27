@@ -501,6 +501,10 @@ Perché passare dal bridge e non dare l'URL all'Echo direttamente:
 - **I formati:** YouTube dà Opus o AAC. Il bridge decodifica con ffmpeg.
 - **Le interruzioni:** se la sorgente chiude, o smette di mandare audio per 10 s senza chiudere, il bridge si ricollega e continua
   da dov'era (una radio, dal punto in cui è). Se resta muta per 60 s dà errore, così la coda può andare avanti.
+- **Gli scatti:** il bridge legge fino a un minuto di brano in anticipo e ne tiene 5 secondi sull'Echo. Se la sorgente è più
+  lenta dell'ascolto si ferma, con la barra, il tempo di farsi una scorta: nel log `la sorgente manda l'audio troppo piano`.
+  Con YouTube di solito basta aggiornare `yt-dlp` sul server che trova gli indirizzi. Se è il Wi-Fi dell'Echo a non farcela, passa
+  da FLAC a Opus, più leggero: nel log `il Wi-Fi non regge la musica in FLAC`.
 - **Come Alexa, la musica si abbassa e non si ferma.** Il bridge fa da server di musica per il lettore Sendspin
   dell'Echo, il protocollo di Music Assistant (con la stessa libreria, `aiosendspin`). È il lettore nativo di hassmic:
   quando dici "Alexa" o arriva un annuncio l'Echo abbassa la musica da solo (16 dB, "Music ducking" nella sua pagina
