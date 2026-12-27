@@ -36,7 +36,8 @@ SENTENCE_END = re.compile(r"(.+?[.!?;:…])(\s+|$)|(.+?)\n+", re.S)
 END_OF_STREAM = object()
 MAX_LAG = 3 * RATE * WIDTH                                        # isolamento così indietro: il processore non ce la fa
 OWN_RANGE_DB = 20                                                # come VAD_RANGE_DB, per la voce isolata: gli altri non ci sono più
-CATCH_UP = 4 * RATE * WIDTH                                       # quanto audio già arrivato isolare quando riconosce chi parla
+CATCH_UP = 4 * RATE * WIDTH                                       # quanto audio già arrivato isolare se aveva scommesso su un'altra voce
+BLOCK, BET_BLOCK = 2 * FRAME, 5 * FRAME                          # quanto audio isolare per volta: a blocchi più grandi costa la metà
 OVER, WHO = "finita", "chi parla"
 STT_TIMEOUT_S = 25                                               # hassmic abbandona dopo 30 s in "penso"
 TTS_TIMEOUT_S = 30                                               # senza ricevere niente per una frase
@@ -228,6 +229,7 @@ class Listener:
         self.track = isolate.Track()
         self.own = None                                          # VAD della voce isolata
         self.own_pending = b""
+        self.behind = 0                                          # quanto di pending non è ancora stato isolato
         self.heard = self.around = b""                           # audio del microfono: la frase, e con i suoi dintorni
         self.info = ""                                           # per il log
 
@@ -279,7 +281,7 @@ class Listener:
     async def result(self):
         track = self.track
         audio, own = bytearray(self.pending), bytearray(self.own_pending)    # il microfono, e la sola voce di chi ha chiesto
-        given = len(audio)                                       # quanto audio ha già ricevuto l'isolamento
+        given = len(audio) - self.behind                         # quanto audio ha già ricevuto l'isolamento
         raw = Phrase(self.vad, self.threshold)
         mine = Phrase(self.own, self.threshold, OWN_RANGE_DB) if track.on else None
         self.voiced_s, self.info = 0.0, ""
@@ -291,6 +293,9 @@ class Listener:
                 self.voiced_s = ph.voiced_s
                 self.pending = bytes(audio[ph.used:])
                 self.own_pending = bytes(own[ph.used:]) if mine else b""
+                self.behind = len(audio) - given if mine else 0
+                if not mine:
+                    track.guess = track.stream = None            # la prossima frase ricomincia da capo
             if not ph.speech:
                 return None, 1.0
             # solo la voce, con un po' di margine: meno audio da trascrivere e niente rumore o TV dopo la frase
@@ -323,14 +328,23 @@ class Listener:
                     return WHO
             return None
 
+        async def isolated():
+            """Dà all'isolamento l'audio arrivato."""
+            nonlocal given
+            if track.fresh:
+                given = max(0, raw.first - RATE, raw.used - CATCH_UP)     # mezzo secondo prima che cominci
+                own[:], track.fresh = bytes(given), False
+            elif len(audio) - given > MAX_LAG:
+                raise RuntimeError("il processore non sta al passo")
+            piece, given = bytes(audio[given:]), len(audio)
+            own.extend(await track.run(track.push, piece))
+
         async def follow():
             """Riconosce chi parla e ricomincia da capo la frase con la sua voce sola. Se non lo conosce non cambia niente."""
-            nonlocal mine, given
+            nonlocal mine
             if not await track.run(track.lock, bytes(audio[raw.first:raw.last])):
                 return
-            skip = max(0, raw.first - RATE, len(audio) // 2 * 2 - CATCH_UP)      # mezzo secondo prima; se parlava la TV da molto, meno
-            given = len(audio)
-            own[:] = bytes(skip) + await track.run(track.push, bytes(audio[skip:]))
+            await isolated()
             self.own = SileroVoiceActivityDetector()
             ph = Phrase(self.own, self.threshold, OWN_RANGE_DB)
             while len(own) - ph.used >= FRAME and not ph.over:
@@ -342,15 +356,14 @@ class Listener:
             if ph.silence >= PAUSE and not ph.over and c.STT_EARLY:
                 self._guess(done(False)[0])
 
-        async def finished():
+        async def finished(closed):
             """Guarda l'audio arrivato. True se la frase è finita."""
-            nonlocal mine, given
+            nonlocal mine
             try:
                 if mine:
-                    piece, given = bytes(audio[given:]), len(audio)
-                    if len(piece) > MAX_LAG:
-                        raise RuntimeError("il processore non sta al passo")
-                    own.extend(await track.run(track.push, piece))
+                    if len(audio) - given < BLOCK and not closed:
+                        return False
+                    await isolated()
                     while len(audio) - raw.used >= FRAME:        # pronto a riprendere da qui se l'isolamento si ferma
                         raw.step(bytes(audio[raw.used:raw.used + FRAME]))
                     return advance(mine, own) == OVER
@@ -358,6 +371,11 @@ class Listener:
                     await follow()
                     if mine:
                         return mine.over
+                if now != OVER and raw.speech and not track.dead and not closed:
+                    if track.stream is None:
+                        await track.run(track.bet)
+                    if track.stream and (track.fresh or len(audio) - given >= BET_BLOCK):
+                        await isolated()
                 return now == OVER
             except Exception as e:                               # noqa: BLE001
                 log.warning("isolamento della voce interrotto: %s", why(e))
@@ -374,12 +392,12 @@ class Listener:
                 data = [await asyncio.wait_for(self.q.get(), timeout=left)]
             except asyncio.TimeoutError:
                 continue
-            while mine and data[-1] is not END_OF_STREAM and not self.q.empty():     # l'isolamento costa meno a blocchi grandi
+            while track.stream and data[-1] is not END_OF_STREAM and not self.q.empty():     # l'isolamento costa meno a blocchi grandi
                 data.append(self.q.get_nowait())
             closed = data[-1] is END_OF_STREAM
             for d in data[:len(data) - closed]:
                 audio += d
-            over = len(data) > closed and await finished()
+            over = (len(data) > closed or mine and given < len(audio)) and await finished(closed)
             if closed:
                 self.ended = True
             if over or closed:

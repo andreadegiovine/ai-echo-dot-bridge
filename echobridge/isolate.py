@@ -43,11 +43,13 @@ FILES = {                                                        # tutti Apache 
 }
 # Somiglianza con la media dei campioni di una persona: la stessa voce fa 0,55-0,75, un'altra al massimo 0,35.
 MATCH = 0.42                                                     # per seguirla, anche con altri suoni sotto
+MAYBE = 0.35                                                      # sotto è di sicuro qualcun altro
 SAME = 0.48                                                      # per aggiungere un campione, o unire due voci
 CLIPS, MAX_CLIPS, MAX_VOICES = 3, 12, 20                         # campioni che servono; quanti tenerne; quante voci
 STEADY_DB, SNR_DB = 1.6, 10                                      # pulita: sottofondo costante (il ronzio lo è, la TV no) e lontano
 KEEP = 0.5                                                       # quanto originale resta sotto la voce isolata
 LITTLE_DB = -15                                                  # ha tolto meno di così: niente da isolare
+CLEAN_DB = -8                                                     # se l'audio sembra pulito basta che sia sotto questo: era un po' della tua voce
 TALK = 0.3                                                       # quanto di ciò che ha tolto dev'essere voce
 
 
@@ -91,7 +93,7 @@ def blend(raw: bytes, clean: bytes) -> tuple[bytes, str]:
     rest = x - y
     level = np.sqrt(np.mean(rest * rest)) + 1e-9
     db = 20 * np.log10(level / (np.sqrt(np.mean(y * y)) + 1e-9))
-    if db < LITTLE_DB or only_voice(x, SileroVoiceActivityDetector())[0] is not None:     # quello tolto era un po' della tua voce
+    if db < LITTLE_DB or db < CLEAN_DB and only_voice(x, SileroVoiceActivityDetector())[0] is not None:
         return raw, "nessun altro suono"
     vad, rest = SileroVoiceActivityDetector(), rest * (0.05 / level)
     talk = np.mean([vad(ints(rest[i:i + BLOCK])) > 0.5 for i in range(0, len(rest) - BLOCK + 1, BLOCK)] or [0])
@@ -144,12 +146,13 @@ class Isolator:
         import sherpa_onnx
         import voxlock
         self.dir = voices
-        self.vox = voxlock.VoxLock(ensure(models), threads=1)
+        self.vox = voxlock.VoxLock(ensure(models), threads=min(2, os.cpu_count() or 1))
         self.speaker = sherpa_onnx.SpeakerEmbeddingExtractor(sherpa_onnx.SpeakerEmbeddingExtractorConfig(
             model=os.path.join(models, SPEAKER), num_threads=1))
         self.vox.stream(np.zeros(SAMPLE, np.float32)).push(np.zeros(RATE, np.float32))   # la prima volta è più lenta
         self.pool = ThreadPoolExecutor(2, "voce")
         self.learning = ThreadPoolExecutor(1, "campioni")
+        self.last = ""                                            # chi ha parlato l'ultima volta
         self.voices: tuple[Voice, ...] = ()                       # sostituita tutta insieme: la legge un altro thread
         self.load()
 
@@ -344,17 +347,20 @@ def learn(pcm: bytes, name: str):
 
 
 class Track:
-    """La voce seguita in una richiesta. try_lock() quando c'è un po' di parlato, poi push() con tutto l'audio."""
+    """La voce seguita in una richiesta. bet() appena qualcuno parla e push() con tutto l'audio; lock() quando c'è un po' di
+    parlato dice se è davvero lui. Isolare subito, scommettendo su chi è, evita di dover recuperare tutta la frase dopo."""
     EVERY_S, WINDOW_S = 0.5, 1.6                                  # quanto parlato nuovo per riprovare; quanto se ne ascolta
 
     def __init__(self):
-        self.engine, self.voice, self.like, self.stream = engine, None, 0.0, None
+        self.engine, self.voice, self.like = engine, None, 0.0
+        self.guess = self.stream = None                          # la voce che stream sta isolando
+        self.fresh = False                                       # stream non ha ancora sentito niente
         self.dead = self.engine is None
         self.next = 0.8                                          # secondi di parlato a cui provare a riconoscerla
 
     @property
     def on(self):
-        return self.stream is not None
+        return self.voice is not None
 
     def due(self, voiced_s, pause) -> bool:
         """È il momento di provare? Ogni mezzo secondo di parlato, e a una pausa: "Alexa, avanti" dura un secondo."""
@@ -366,18 +372,32 @@ class Track:
     async def run(self, fn, *a):
         return await asyncio.get_running_loop().run_in_executor(self.engine.pool, fn, *a)
 
+    def bet(self, voice=None):
+        """Comincia a isolare voice, o la più probabile."""
+        ready = [v for v in self.engine.voices if v.ready]
+        if voice is None and ready:
+            voice = max(ready, key=lambda v: (v.name == self.engine.last, len(v.clips)))
+        if voice is None:
+            self.dead = True                                      # non ci sono ancora abbastanza campioni di nessuno
+        else:
+            self.guess, self.stream, self.fresh = voice, self.engine.vox.stream(voice.sample), True
+
     def lock(self, speech: bytes) -> bool:
         """speech: da quando qualcuno parla. Può aver cominciato la TV, quindi si guardano sia l'inizio sia la fine."""
         x, n = floats(speech), int(self.WINDOW_S * RATE)
         voice, like = max((self.engine.who(w) for w in ([x[:n], x[-n:]] if len(x) > n else [x])), key=lambda r: r[1])
         if voice is None:
-            self.dead = True                                      # non ci sono ancora abbastanza campioni di nessuno
-        elif like >= MATCH:
-            self.voice, self.like, self.stream = voice, like, self.engine.vox.stream(voice.sample)
+            self.dead = True
+            return False
+        if self.guess is None or voice.name != self.guess.name and like >= MAYBE:      # scommessa sbagliata, o probabilmente
+            self.bet(voice)
+        if like >= MATCH:
+            self.voice, self.like, self.engine.last = voice, like, voice.name
         return self.on
 
     def push(self, pcm: bytes) -> bytes:
         return ints(self.stream.push(floats(pcm)))
 
     def off(self):
-        self.stream, self.dead = None, True
+        self.voice = self.guess = self.stream = None
+        self.dead = True

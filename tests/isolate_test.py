@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 
 os.environ.update(STATE_DIR=tempfile.mkdtemp(), VOICE_MODELS=sys.argv[1], STT_EARLY="1")
@@ -123,6 +124,23 @@ async def main():
     late = np.concatenate([np.zeros(int(1.5 * 16000), np.float32), x])
     _, _, at, lis = await listen(late + 0.6 * np.resize(tv, len(late)), hear)
     check("comincia la TV, poi parli tu", lis.track.on and at < end + 1.5 + 1.3, f"{lis.info}, chiuso a {at:.1f} s")
+    push = isolate.Track.push
+
+    def slow(self, pcm):
+        t = time.perf_counter()
+        out = push(self, pcm)
+        time.sleep(time.perf_counter() - t)
+        return out
+    isolate.Track.push = slow
+    _, _, at, lis = await listen(noisy, hear)
+    isolate.Track.push = push
+    check("processore lento la metà: chiude lo stesso in tempo", lis.track.on and at < end + 1.3, f"{lis.info}, chiuso a {at:.1f} s")
+    other = isolate.Voice("altro", {str(i): (e.print_of(y), y) for i, y in enumerate(say(("it+f5", 99), p) for p in phrases)})
+    e.voices, e.last = (*e.voices, other), "altro"
+    _, _, at, lis = await listen(noisy, hear)
+    check("scommette sulla voce sbagliata: cambia", other.ready and lis.track.voice.name == e.last == "voce-1" and at < end + 2,
+          f"{lis.info}, chiuso a {at:.1f} s")
+    e.voices = tuple(v for v in e.voices if v is not other)
     c.STT_EARLY = False
     calls.clear()
 

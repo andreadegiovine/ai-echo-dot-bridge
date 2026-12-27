@@ -633,7 +633,7 @@ Parole sbagliate, dal microfono al testo con `STT=cohere`, stessi audio prima e 
 |---|---|---|
 | Un'altra persona, 5 dB più piano di te | 36% (6 su 16) | **16%** (6 su 16) |
 | Un'altra persona, forte quanto te | 89% (1 su 16) | **60%** (3 su 16) |
-| Un'altra persona, 10–15 dB più piano, su registrazioni vere di un Echo Show 8 | 47% (6 su 14) | **33%** (9 su 14) |
+| Un'altra persona, 10–15 dB più piano, su registrazioni vere di un Echo Show 8 | 47% (6 su 14) | **27%** (9 su 14) |
 | Una canzone, 5 dB più piano | 18% (5 su 16) | 20% (5 su 16) |
 | Silenzio | 10% (20 su 32) | **5%** (22 su 32) |
 
