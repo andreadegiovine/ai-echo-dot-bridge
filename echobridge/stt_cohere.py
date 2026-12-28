@@ -49,9 +49,10 @@ SURE, SURE_TOKEN = -0.7, -0.05   # prima risposta con almeno questo punteggio (p
 PHRASE = 4.0         # vantaggio di una frase di frasi.txt
 WORD = 3.0           # vantaggio di un nome di STT_VOCABULARY
 BEAM, PRUNE = 5, 5.0  # quante ipotesi insieme, e quanto possono stare sotto la migliore
-KNOWN = 0.05, 0.25   # quanto è più credibile di quello che dice il modello una frase di frasi.txt, di una parola e di più: "che ore
+KNOWN = 0.05, 0.4    # quanto è più credibile di quello che dice il modello una frase di frasi.txt, di una parola e di più: "che ore
                      # sono" detto in fretta ha un punteggio basso perché ce ne sono altre simili, ma per caso non esce
-WAKE = re.compile(r"^(?:alexa|alexia|alessa|alessia|alex)(?=[^a-z]|$)[^a-z0-9]*")
+LETTERS = "abcdefghijklmnopqrstuvwxyz"
+WAKE = re.compile(r"^(?:alexa|alexia|alessa|alessia|alex|excellent)(?=[^a-z]|$)[^a-z0-9]*")
 
 
 # --- audio -> spettrogramma mel, come nell'addestramento ---------------------------------------------------------------
@@ -145,7 +146,16 @@ class Bias:
 
     def __init__(self, phrases, words):
         self.phrases = sorted({key(p) for p in phrases} - {""})
+        self.all = set(self.phrases)
         self.words = sorted({k for k in map(key, words) if len(k) >= 4}, key=len, reverse=True)
+
+    def near(self, text: str) -> bool:
+        """Manca, avanza o cambia una lettera rispetto a una frase di frasi.txt: "imposto un timer di cinque minuti"."""
+        k = key(text)
+        if len(k) < 6 or k in self.all:
+            return False
+        cuts = [(k[:i], k[i:]) for i in range(len(k) + 1)]
+        return any(b and a + b[1:] in self.all or any(a + ch + b in self.all or a + ch + b[1:] in self.all for ch in LETTERS) for a, b in cuts)
 
     def known(self, text: str) -> tuple[bool, bool]:
         """(è una frase di frasi.txt, non ce n'è una che comincia così e va avanti)"""
@@ -335,13 +345,13 @@ class Recognizer:
         start = self.model.step(hidden, self.model.prompt)
         limit = 12 + int(len(x) / 16000 * 8)
         text, score, n = self.model.greedy(hidden, start, limit)
-        if score <= SURE + SURE_TOKEN * n and text.strip():
+        if text.strip() and (score <= SURE + SURE_TOKEN * n or self.bias.near(text)):
             _, s, best = max(self.model.search(hidden, start, limit, self.bias), default=(0, score, text))
             if key(best) != key(text):
                 log.info("scelto %r (%.1f) invece di %r (%.1f)", best.strip(), s, text.strip(), score)
             text, score = best, s
         known, complete = self.bias.known(text)
-        return text.strip(), min(1.0, float(np.exp(score / (n + 1))) + known * KNOWN[" " in text.strip()]), complete
+        return text.strip(), min(1.0, float(np.exp(score / (n + 1))) + known * KNOWN[" " in WAKE.sub("", text.strip().lower())]), complete
 
     async def transcribe(self, pcm: bytes) -> tuple[str, float, bool]:
         async with self.lock:

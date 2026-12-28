@@ -49,6 +49,8 @@ CHECKS = {
     "numeri": B("Timer di 15 minuti", True) == PHRASE,
     "completa": B.known("Alexa, che ore sono?") == (True, True),
     "completa, ma può andare avanti": B.known("Che tempo fa?") == (True, False),
+    "una lettera diversa": B.near("Alexa, imposto un timer di 5 minuti.") and B.near("Riproduci Ninna Manna") and not B.near("Che ore sono?"),
+    "troppo diversa": not B.near("Quanti anni hai?") and not B.near("Sto.") and not B.near(""),
     "non è di casa": B.known("Che ho risolto?") == B.known("Alexa.") == (False, False),
     "vuoto": B("", True) == 0 and B("Alexa.", True) == 0,
     "spettrogramma": features(np.random.default_rng(0).normal(size=16000).astype(np.float32)).shape == (1, 100, 128),

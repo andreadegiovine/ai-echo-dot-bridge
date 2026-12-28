@@ -102,8 +102,8 @@ def expects_answer(reply: str) -> bool:
 
 
 def strip_wake_word(text):
-    """"Alexa" all'inizio, anche come lo scrive a volte il riconoscimento vocale: "Alessa", "Alex"."""
-    return re.sub(r"^\W*(?:alexa|alexia|alessa|alessia|alex)\b\W*", "", text, flags=re.I).strip()
+    """"Alexa" all'inizio, anche come lo scrive a volte il riconoscimento vocale: "Alessa", "Alex", "Excellent"."""
+    return re.sub(r"^\W*(?:alexa|alexia|alessa|alessia|alex|excellent)\b\W*", "", text, flags=re.I).strip()
 
 
 class Heard(str):

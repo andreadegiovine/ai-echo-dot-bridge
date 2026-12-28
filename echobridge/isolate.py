@@ -47,6 +47,7 @@ MAYBE = 0.35                                                      # sotto è di 
 SAME = 0.48                                                      # per aggiungere un campione, o unire due voci
 CLIPS, MAX_CLIPS, MAX_VOICES = 3, 12, 20                         # campioni che servono; quanti tenerne; quante voci
 STEADY_DB, SNR_DB = 1.6, 10                                      # pulita: sottofondo costante (il ronzio lo è, la TV no) e lontano
+QUIET_DB = 22                                                    # così lontano può anche variare: è la stanza che risuona, non la TV
 KEEP = 0.5                                                       # quanto originale resta sotto la voce isolata
 LITTLE_DB = -15                                                  # ha tolto meno di così: niente da isolare
 CLEAN_DB = -8                                                     # se l'audio sembra pulito basta che sia sotto questo: era un po' della tua voce
@@ -120,7 +121,7 @@ def only_voice(x: np.ndarray, vad) -> tuple[np.ndarray | None, str]:
         return None, "nessuna pausa per sentire il sottofondo"
     db = 10 * np.log10(power[rest] + 1e-12)
     snr = 10 * np.log10(power[voice].mean() / (power[rest].mean() + 1e-12))
-    if db.std() > STEADY_DB or snr < SNR_DB:
+    if snr < SNR_DB or db.std() > STEADY_DB and snr < QUIET_DB:
         return None, f"altri suoni (sottofondo {snr:.0f} dB sotto la voce, varia di {db.std():.1f} dB)"
     return f[np.convolve(voice, np.ones(3), "same") > 0].ravel(), ""
 

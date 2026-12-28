@@ -11,6 +11,7 @@
 stanza = soggiorno | salotto | cucina | camera | cameretta | bagno | corridoio | ingresso | studio | garage | giardino | balcone | terrazzo | cantina
 elettrodomestico = lavatrice | asciugatrice | lavastoviglie
 acceso_spento = televisione | tv | condizionatore | clima | climatizzatore | aria condizionata | deumidificatore | ventilatore | stufa | riscaldamento | scaldabagno | forno | robot | caffettiera
+musica = ninna nanna | la ninna nanna | jingle bells | zecchino d'oro | lo zecchino d'oro | topolino topoletto | bonito bonito | la melodia dei campanelli | aggiungi un posto a tavola
 
 # --- Ora, data, meteo ---------------------------------------------------------------------------------------------------
 che ora è
@@ -79,7 +80,10 @@ metti (musica|un po' di musica|la radio|musica rilassante)
 (ferma|spegni|metti in pausa) la musica
 che canzone è [questa]
 chi canta [questa canzone]
-(alza|abbassa) [il] volume
+(riproduci|metti|fammi sentire) {musica}
+(alza|abbassa) [il] volume [di {numero}]
+vai (avanti|indietro)
+[vai alla] (prossima canzone|canzone successiva|canzone precedente)
 [metti] [il] volume [a|al] {numero}
 [metti] [il] volume al {numero} per cento
 (più|meno) forte
