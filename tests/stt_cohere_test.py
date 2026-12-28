@@ -47,6 +47,9 @@ CHECKS = {
     "nome a metà": 0 < B("Quanti abitanti ha Reggio nell'", False) < WORD,
     "nome staccato": B("Fammi sentire i Cold Play", True) == WORD,
     "numeri": B("Timer di 15 minuti", True) == PHRASE,
+    "completa": B.known("Alexa, che ore sono?") == (True, True),
+    "completa, ma può andare avanti": B.known("Che tempo fa?") == (True, False),
+    "non è di casa": B.known("Che ho risolto?") == B.known("Alexa.") == (False, False),
     "vuoto": B("", True) == 0 and B("Alexa.", True) == 0,
     "spettrogramma": features(np.random.default_rng(0).normal(size=16000).astype(np.float32)).shape == (1, 100, 128),
 }

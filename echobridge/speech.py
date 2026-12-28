@@ -30,7 +30,8 @@ log = logging.getLogger("echo-bridge")
 RATE, WIDTH, CH = 16000, 2, 1
 FRAME, FRAME_S = 512 * WIDTH, 0.032                             # blocco di Silero VAD
 PRE_ROLL, POST_ROLL = 4800 * WIDTH, 4000 * WIDTH                 # 0,3 s prima e 0,25 s dopo la voce
-PAUSE = -(-POST_ROLL // FRAME)                                   # blocchi di silenzio dopo cui l'audio da trascrivere c'è tutto
+EARLY = 4                                                        # blocchi di silenzio dopo cui si trascrive in anticipo: aspettarne di più non serve
+TEXT_WAIT_MS = 300                                               # quanto tenere aperto il microfono se il testo anticipato non è pronto
 SOFT = round(0.8 / FRAME_S)                                      # quanto può durare la voce più bassa a fine frase
 SENTENCE_END = re.compile(r"(.+?[.!?;:…])(\s+|$)|(.+?)\n+", re.S)
 END_OF_STREAM = object()
@@ -105,6 +106,30 @@ def strip_wake_word(text):
     return re.sub(r"^\W*(?:alexa|alexia|alessa|alessia|alex)\b\W*", "", text, flags=re.I).strip()
 
 
+class Heard(str):
+    """Quello che hai detto, con la sicurezza del riconoscimento (0-1) e se è una frase di casa già completa."""
+
+    def __new__(cls, text, sure=1.0, complete=False):
+        self = super().__new__(cls, text)
+        self.sure, self.complete = sure, complete
+        return self
+
+
+# una frase non finisce così: "metti un timer di", "ricordami che", "accendi". Un punto di domanda non cambia: "quanto fa cinque per?"
+UNFINISHED = re.compile(
+    r"(?:.*\W)?(?:di|a|da|in|con|per|tra|fra|e|o|che|il|lo|la|i|gli|le|l|un|una|(?:a|da|de|ne|su)(?:l|ll|ll[oae]|i|gli)|devo|mio|mia|ehm?|mh+)"
+    r"|(?:metti(?:mi)?|imposta|accendi|spegni|alza|abbassa|apri|chiudi|aggiungi|togli|cerca|chiama|ricordami|svegliami|riproduci|dimmi)", re.I)
+
+
+def unfinished(text: str) -> bool:
+    return bool(UNFINISHED.fullmatch(text.strip(" .!?,;:…'’")))
+
+
+YES = re.compile(r"(?:\W*\b(?:s[iì]|c|ci|esatto|certo|giusto|corretto|confermo|ok|okay|va bene|proprio così|perfetto|grazie)\b)+\W*", re.I)
+NO = re.compile(r"\W*\bno\b(?:\W+(?:grazie|ho detto|dicevo|intendevo|volevo dire)\b)?\W*", re.I)
+FORGET = re.compile(r"\W*(?:no\W+)?(?:niente|nulla|annulla|lascia (?:stare|perdere)|fa niente|non importa|no grazie|stop|basta)\W*", re.I)
+
+
 def invented(text: str) -> bool:
     """Quello che il riconoscimento vocale scrive di solito quando sente solo "Alexa" e il sottofondo. Potresti averlo detto davvero."""
     return bool(re.fullmatch(r"\W*grazie(?: mille| a tutti)?\W*", text, re.I))
@@ -153,7 +178,11 @@ class Phrase:
 
     @property
     def over(self):
-        return self.speech and self.silence * FRAME_S * 1000 >= c.SILENCE_MS
+        return self.quiet(c.SILENCE_MS)
+
+    def quiet(self, ms):
+        """Hai parlato, e adesso sono ms millisecondi che non dici niente."""
+        return self.speech and self.silence * FRAME_S * 1000 >= ms
 
     def step(self, frame: bytes) -> bool:
         """True se il blocco è voce."""
@@ -225,7 +254,7 @@ class Listener:
         self.pending = b""
         self.q = asyncio.Queue()
         self.on_speech = None                                    # callback al primo parlato (STT_VAD_START)
-        self.early = None                                        # (audio, task) della trascrizione anticipata
+        self.early = None                                        # (audio, task, dove finiva) della trascrizione anticipata
         self.track = isolate.Track()
         self.own = None                                          # VAD della voce isolata
         self.own_pending = b""
@@ -244,11 +273,26 @@ class Listener:
             self.early[1].cancel()
             self.early = None
 
-    def _guess(self, pcm):
+    def _over(self, ph):
+        """La frase è finita? Se il testo c'è già il silenzio che serve dipende da quello, come tra persone."""
+        ms = c.SILENCE_MS
+        if self.early:
+            task = self.early[1]
+            if not task.done():
+                ms += TEXT_WAIT_MS                                # va aspettato comunque: intanto puoi ancora andare avanti
+            elif not task.cancelled() and not task.exception():
+                text = task.result()[0]
+                if getattr(text, "complete", False):
+                    ms = min(ms, c.SILENCE_DONE_MS)
+                elif unfinished(text):
+                    ms = max(ms, c.SILENCE_MORE_MS)
+        return ph.quiet(ms)
+
+    def _guess(self, pcm, end):
         self.close()
         task = asyncio.get_running_loop().create_task(hear(pcm))
         task.add_done_callback(lambda t: t.cancelled() or t.exception())     # se fallisce ci riprova hear()
-        self.early = (pcm, task)
+        self.early = (pcm, task, end)
 
     async def hear(self, pcm):
         """Come speech.hear(), ma se la trascrizione anticipata era di questo audio aspetta quella."""
@@ -300,6 +344,8 @@ class Listener:
                 return None, 1.0
             # solo la voce, con un po' di margine: meno audio da trascrivere e niente rumore o TV dopo la frase
             a, b = max(0, ph.first - PRE_ROLL), ph.last + POST_ROLL
+            if not final or self.early:                          # lo stesso audio della trascrizione anticipata: il testo è di quello
+                b = min(b, self.early[2] if final else ph.used)
             pcm = bytes(audio[a:b])
             if final:
                 self.heard, self.around = pcm, bytes(audio[max(0, a - RATE * WIDTH):])
@@ -320,10 +366,10 @@ class Listener:
                     started, start = True, time.monotonic()      # MAX_REQUEST_S vale da quando cominci
                     if self.on_speech:
                         self.on_speech()
-                if ph.over or ph is raw and not ph.speech and not voice and ph.whispered(buf):
+                if self._over(ph) or ph is raw and not ph.speech and not voice and ph.whispered(buf):
                     return OVER
-                if ph.speech and ph.silence == PAUSE and c.STT_EARLY:
-                    self._guess(done(False)[0])
+                if ph.speech and ph.silence == EARLY and c.STT_EARLY:
+                    self._guess(done(False)[0], ph.used)
                 if ph is raw and ph.speech and track.due(ph.voiced_s, ph.silence == 3):
                     return WHO
             return None
@@ -353,8 +399,8 @@ class Listener:
                 raise RuntimeError("della voce non resta quasi niente")
             self.close()
             mine = ph
-            if ph.silence >= PAUSE and not ph.over and c.STT_EARLY:
-                self._guess(done(False)[0])
+            if ph.silence >= EARLY and not ph.over and c.STT_EARLY:
+                self._guess(done(False)[0], ph.used)
 
         async def finished(closed):
             """Guarda l'audio arrivato. True se la frase è finita."""
@@ -370,7 +416,7 @@ class Listener:
                 while (now := advance(raw, audio)) == WHO:
                     await follow()
                     if mine:
-                        return mine.over
+                        return self._over(mine)
                 if now != OVER and raw.speech and not track.dead and not closed:
                     if track.stream is None:
                         await track.run(track.bet)
@@ -443,8 +489,9 @@ async def hear(pcm: bytes) -> tuple[str, str]:
     """(cosa hai detto, messaggio per l'agente), senza "Alexa". Con STT2_URI ascoltano due motori insieme: se capiscono
     cose diverse, il messaggio le contiene tutte e due e sceglie l'agente. Se uno dei due non risponde basta l'altro."""
     if not c.STT2_URI:
-        text = strip_wake_word(await transcribe(pcm))
-        return text, text
+        text = await transcribe(pcm)
+        text = Heard(strip_wake_word(text), getattr(text, "sure", 1.0), getattr(text, "complete", False))
+        return text, str(text)
     second = asyncio.get_running_loop().create_task(_transcribe(c.STT2_URI, pcm))
     try:
         try:
@@ -505,7 +552,7 @@ async def _transcribe_with(uri, pcm):
             if Error.is_type(ev.type):
                 raise SttError(f"STT: {Error.from_event(ev).text}")
             if Transcript.is_type(ev.type):
-                return clean_transcript(Transcript.from_event(ev).text)
+                return Heard(clean_transcript(Transcript.from_event(ev).text), float(ev.data.get("confidence", 1)), bool(ev.data.get("complete")))
 
 
 _tts_format = None

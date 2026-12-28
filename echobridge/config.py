@@ -46,6 +46,7 @@ STT2_URI = env("STT2_URI", "")                       # secondo riconoscimento: s
 STT2_WAIT_S = env("STT2_WAIT_S", 2.0, float)         # quanto aspettarlo quando il primo ha già finito
 # trascrive già alla prima pausa, mentre aspetta SILENCE_MS: solo con un motore che si può interrompere se riprendi a parlare
 STT_EARLY = flag("STT_EARLY", env("STT_MODEL", "") == "cohere" and not STT2_URI)
+STT_CONFIDENCE = env("STT_CONFIDENCE", 0.82, float)    # sotto questa sicurezza (0-1, solo STT=cohere) chiede conferma; 0: mai
 STT_LANG = env("STT_LANG", "it")
 TTS_URI = env("TTS_URI", "tcp://127.0.0.1:10200")
 TTS_VOICE = env("TTS_VOICE", "it_IT-paola-medium")
@@ -64,6 +65,8 @@ VAD_RANGE_DB = env("VAD_RANGE_DB", 8.0, float)      # chi parla più piano di te
 VOICE_ISOLATION = flag("VOICE_ISOLATION", True)      # con TV, musica o altre persone segue la voce di chi ha chiesto
 VOICE_MODELS = env("VOICE_MODELS", "/var/lib/echo-bridge/isolamento")
 SILENCE_MS = env("SILENCE_MS", 800, int)
+SILENCE_DONE_MS = env("SILENCE_DONE_MS", 400, int)    # se hai detto una frase già completa di frasi.txt
+SILENCE_MORE_MS = env("SILENCE_MORE_MS", 1500, int)   # se la frase è a metà: "metti un timer di"
 NO_SPEECH_S = env("NO_SPEECH_S", 6.0, float)
 MAX_REQUEST_S = env("MAX_REQUEST_S", 15.0, float)
 KEEPALIVE_S = env("KEEPALIVE_S", 20.0, float)

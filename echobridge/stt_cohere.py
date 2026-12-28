@@ -49,6 +49,8 @@ SURE, SURE_TOKEN = -0.7, -0.05   # prima risposta con almeno questo punteggio (p
 PHRASE = 4.0         # vantaggio di una frase di frasi.txt
 WORD = 3.0           # vantaggio di un nome di STT_VOCABULARY
 BEAM, PRUNE = 5, 5.0  # quante ipotesi insieme, e quanto possono stare sotto la migliore
+KNOWN = 0.05, 0.25   # quanto è più credibile di quello che dice il modello una frase di frasi.txt, di una parola e di più: "che ore
+                     # sono" detto in fretta ha un punteggio basso perché ce ne sono altre simili, ma per caso non esce
 WAKE = re.compile(r"^(?:alexa|alexia|alessa|alessia|alex)(?=[^a-z]|$)[^a-z0-9]*")
 
 
@@ -144,6 +146,14 @@ class Bias:
     def __init__(self, phrases, words):
         self.phrases = sorted({key(p) for p in phrases} - {""})
         self.words = sorted({k for k in map(key, words) if len(k) >= 4}, key=len, reverse=True)
+
+    def known(self, text: str) -> tuple[bool, bool]:
+        """(è una frase di frasi.txt, non ce n'è una che comincia così e va avanti)"""
+        k = key(text)
+        i = bisect.bisect_left(self.phrases, k)
+        if not k or self.phrases[i:i + 1] != [k]:
+            return False, False
+        return True, not (i + 1 < len(self.phrases) and self.phrases[i + 1].startswith(k))
 
     def __call__(self, text: str, final: bool) -> float:
         k = key(text)
@@ -312,26 +322,28 @@ class Recognizer:
         self.model, self.bias = model, bias
         self.lock = asyncio.Lock()                                # una frase alla volta: usa già tutti i core
 
-    def run(self, pcm: bytes, job=None) -> str:
+    def run(self, pcm: bytes, job=None) -> tuple[str, float, bool]:
+        """(testo, sicurezza da 0 a 1, è una frase di frasi.txt già completa)"""
         self.model.job = job
         x = np.frombuffer(pcm[:len(pcm) // 2 * 2], "<i2").astype(np.float32) / 32768
         loud = np.flatnonzero(x)                                  # via il silenzio digitale (hassmic comincia con 0,8 s): con la TV
                                                                   # accesa dimezzava le frasi capite
         x = x[loud[0]:loud[-1] + 1][:MAX_S * 16000] if len(loud) else x[:0]
         if len(x) < 4800:                                         # meno di 0,3 s
-            return ""
+            return "", 1.0, False
         hidden = self.model.enc.run(["last_hidden_state"], {"input_features": features(x)}, job)[0]
         start = self.model.step(hidden, self.model.prompt)
         limit = 12 + int(len(x) / 16000 * 8)
         text, score, n = self.model.greedy(hidden, start, limit)
-        if score > SURE + SURE_TOKEN * n or not text.strip():
-            return text.strip()
-        best = max(self.model.search(hidden, start, limit, self.bias), default=(0, score, text))
-        if key(best[2]) != key(text):
-            log.info("scelto %r (%.1f) invece di %r (%.1f)", best[2].strip(), best[1], text.strip(), score)
-        return best[2].strip()
+        if score <= SURE + SURE_TOKEN * n and text.strip():
+            _, s, best = max(self.model.search(hidden, start, limit, self.bias), default=(0, score, text))
+            if key(best) != key(text):
+                log.info("scelto %r (%.1f) invece di %r (%.1f)", best.strip(), s, text.strip(), score)
+            text, score = best, s
+        known, complete = self.bias.known(text)
+        return text.strip(), min(1.0, float(np.exp(score / (n + 1))) + known * KNOWN[" " in text.strip()]), complete
 
-    async def transcribe(self, pcm: bytes) -> str:
+    async def transcribe(self, pcm: bytes) -> tuple[str, float, bool]:
         async with self.lock:
             job = ort.RunOptions()
             work = asyncio.get_running_loop().run_in_executor(None, self.run, pcm, job)
@@ -366,9 +378,11 @@ class Handler(AsyncEventHandler):
     async def answer(self, pcm):
         t = time.monotonic()
         try:
-            text = await self.rec.transcribe(pcm)
-            log.info("%.1f s di audio in %.2f s: %s", len(pcm) / 32000, time.monotonic() - t, text)
-            await self.write_event(Transcript(text=text, language="it").event())
+            text, sure, complete = await self.rec.transcribe(pcm)
+            log.info("%.1f s di audio in %.2f s: %s (%.2f)", len(pcm) / 32000, time.monotonic() - t, text, sure)
+            ev = Transcript(text=text, language="it").event()
+            ev.data.update(confidence=round(sure, 3), complete=complete)      # in più rispetto a Wyoming: chi non li usa li ignora
+            await self.write_event(ev)
         except OSError:                                           # chi ha chiesto è andato via
             pass
         except Exception as e:                                    # noqa: BLE001

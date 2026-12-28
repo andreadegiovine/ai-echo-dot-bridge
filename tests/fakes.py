@@ -33,7 +33,12 @@ class Stt(AsyncEventHandler):
         elif AudioStop.is_type(ev.type):
             LOG.write(f"stt: {self.n} bytes ({self.n / 32000:.2f} s)\n")
             HEARD[0] += 1
-            await self.write_event(Transcript(text="" if NOISE and HEARD[0] == 2 else os.environ.get("FAKE_HEARD", "Alexa, che tempo fa domani?")).event())
+            said = os.environ.get("FAKE_HEARD", "Alexa, che tempo fa domani?").split("|")       # una per richiesta, con "~sicurezza"
+            text, _, sure = said[min(HEARD[0], len(said)) - 1].partition("~")
+            ev = Transcript(text="" if NOISE and HEARD[0] == 2 else text).event()
+            if sure:
+                ev.data["confidence"] = float(sure)
+            await self.write_event(ev)
             return False
         return True
 

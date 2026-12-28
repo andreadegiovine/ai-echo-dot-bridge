@@ -1176,6 +1176,24 @@ async def phase_n():
         shutil.rmtree(s.dir, ignore_errors=True); shutil.rmtree(s2.dir, ignore_errors=True)
 
 
+async def phase_o():
+    print("== O. non è sicuro di aver capito: chiede conferma e riascolta da solo")
+    s = Setup(17031, 18520, False); blog, flog = (lambda: read(s.bridge_log)), (lambda: read(s.fakes_log))
+    try:
+        s.start_fakes(FAKE_HEARD="Alexa, metti col play.~0.75|Sì.~0.95"); s.start_echo(); await asyncio.sleep(1.5); s.start_bridge(STT_EARLY="0")
+        check(await wait_for(lambda: "collegato a" in blog(), 25), "collegato"); await asyncio.sleep(1); s.wake()
+        check(await wait_for(lambda: "Non ho capito bene. Hai detto: metti col play?" in flog(), 25), "lo chiede a voce")
+        check("llm: messages" not in flog(), "e intanto all'agente non arriva niente")
+        check(await wait_for(lambda: "confermato: 'metti col play.'" in blog(), 30), "riascolta senza \"Alexa\" e sente il sì")
+        check(await wait_for(lambda: '"content": "metti col play."' in flog(), 5) and '"Sì' not in flog(), "all'agente arriva la richiesta, non il sì")
+        check("Traceback" not in blog(), "nessun errore nel log")
+    finally:
+        s.close()
+        if FAILED:
+            print("--- bridge ---\n" + blog()[-2500:] + "\n--- echo ---\n" + read(s.echo_log)[-2000:] + "\n--- fakes ---\n" + flog()[-1500:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
 async def main():
     if os.environ.get("ONLY"):
         await globals()["phase_" + os.environ["ONLY"]]()
@@ -1198,6 +1216,7 @@ async def main():
     await phase_l()
     await phase_m()
     await phase_n()
+    await phase_o()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 

@@ -410,6 +410,7 @@ INFO Echo Dot 3 5695c4: fine risposta (1 frasi)
 | **Ora e fuso orario** | il bridge li dà all'Echo (`TIMEZONE`, ed eventualmente `HOME_LATITUDE`/`HOME_LONGITUDE`) |
 | **Risposte in streaming** | l'Echo scarica la risposta dal bridge e la suona mentre l'agente scrive ancora |
 | **Domande di seguito** | se la risposta finisce con "?", l'Echo riascolta da solo, senza "Alexa" |
+| **"Hai detto …?"** | se il riconoscimento non è sicuro chiede conferma e riascolta, invece di fare la cosa sbagliata (solo con `STT=cohere`) |
 | **Sussurro** | il sensore dell'Echo con il modello originale di Amazon, se è installato; altrimenti la stima del bridge |
 | **Timer** | li chiede l'agente con `set_timer`; l'anello mostra il tempo, alla fine suona; "Alexa, stop" o il tasto lo fermano |
 | **Sveglie** | a un orario, anche ricorrenti (feriali, weekend, giorni scelti); suonano anche con "non disturbare" |
@@ -574,7 +575,8 @@ Assistant) non compaiono. Se manca, il motivo è nel log: `niente copertina da �
 | Risponde ma non si sente niente | l'Echo deve raggiungere il container sulla porta 8124; con più schede di rete imposta `PUBLIC_HOST` |
 | L'agente non vede gli strumenti | indirizzo `http://<ip-echo-bridge>:8124/mcp` nel client MCP dell'agente, e `API_TOKEN` se impostato |
 | Si accende ma `non hai detto niente` | Volume della voce o `VAD_MODE=1` (0 = sente di più, 3 = di meno); aumenta `NO_SPEECH_S` |
-| Taglia la frase a metà | Aumenta `SILENCE_MS` (1000–1200) |
+| Taglia la frase a metà | Aumenta `SILENCE_MS` (1000–1200). Se succede solo con le frasi di `frasi.txt`, `SILENCE_DONE_MS=800` |
+| Chiede troppo spesso "Hai detto …?" | Abbassa `STT_CONFIDENCE` (0.7), oppure aggiungi la frase a `frasi.txt` |
 | Sbaglia con la TV o altre persone | vedi [Con TV, musica o altre persone](#con-tv-musica-o-altre-persone) |
 | Trascrizioni sbagliate, inizio della frase tagliato, "avanti" ignorato | vedi [Se capisce male](#se-capisce-male) |
 | La musica si ferma per qualche secondo | `journalctl -u echo-bridge \| grep "dalla sorgente\|ripreso"`: la sorgente ha smesso di mandare audio; la riga dice quale sito e per quanto |
@@ -669,9 +671,25 @@ invece, sei ancora tu. Con la TV forte quanto te serve l'isolamento qui sopra, o
 pagina dell'Echo.
 
 Con `STT=cohere` la trascrizione comincia già alla prima pausa, mentre il bridge aspetta di capire se hai finito: se riprendi a
-parlare la interrompe e ricomincia. Con gli altri motori è spenta, perché non si possono interrompere e ti farebbero
-aspettare; `STT_EARLY=1` o `0` in `echo-bridge.env` forza la scelta. Così `SILENCE_MS` è diventata la parte più lunga
-dell'attesa: 600 toglie altri 0,2 s alle frasi semplici, ma chi fa pause mentre parla può essere interrotto.
+parlare la interrompe e ricomincia. Così la pausa che chiude la richiesta dipende da cosa hai detto:
+
+| Hai detto | Aspetta | In `echo-bridge.env` |
+|---|---|---|
+| una frase di `frasi.txt` che non può andare avanti: "che ore sono" | 0,4 s, o appena il testo è pronto | `SILENCE_DONE_MS` |
+| qualunque altra, anche "accendi la luce", che può continuare con "in cucina" | 0,8 s | `SILENCE_MS` |
+| una frase a metà: "metti un timer di…" | 1,5 s | `SILENCE_MORE_MS` |
+
+Aggiungere a `frasi.txt` quelle che dici più spesso quindi le rende anche più veloci. Con gli altri motori la trascrizione
+anticipata è spenta, perché non si possono interrompere e ti farebbero aspettare, e vale solo `SILENCE_MS`; `STT_EARLY=1` o `0` forza
+la scelta.
+
+#### Quando non è sicuro
+
+Con `STT=cohere` il motore dice anche quanto è sicuro. Sotto `STT_CONFIDENCE` (0,82) la richiesta non arriva all'agente: l'Echo chiede
+"Non ho capito bene. Hai detto: metti col play?" e riascolta da solo. Puoi rispondere "sì", "no", "no, metti i Coldplay", "lascia
+stare" o ripetere la frase. Se non capisce nemmeno la seconda volta lascia perdere, così la TV non lo fa parlare all'infinito. Nelle prove, su frasi
+con la TV accesa, si è fermato su circa metà di quelle capite male e su 2 di quelle giuste ogni 100. Nel log: `non sono sicuro di aver
+capito`. Se chiede troppo abbassa il valore, `0` per non chiedere mai; con `FOLLOWUP=0` non può chiedere.
 
 #### Altri motori
 

@@ -17,6 +17,7 @@ import dataclasses
 import enum
 import logging
 import os
+import re
 import socket
 import time
 
@@ -302,9 +303,9 @@ class EsphomeEcho:
             self.run_task.cancel()
         self.url_music.on_run_start()
         self._abort = False
-        fu = self.followup
+        asked = [x[-1] for x in (self.followup, self.unsure) if x]
         # hassmic manda la wake word anche quando riapre l'ascolto da solo: conta solo la domanda appena fatta
-        answer = bool(fu) and time.monotonic() - fu[2] < 90
+        answer = bool(asked) and time.monotonic() - max(asked) < 90
         self.listener = speech.Listener(c.FOLLOWUP_WAIT_S if answer else None)
         self.last_active = time.monotonic()
         self.hub.last_echo = self
@@ -409,7 +410,11 @@ class EsphomeEcho:
                 await asyncio.sleep(1)                            # se è per la musica o la suoneria l'Echo annulla qui
             if whispered:
                 stream.gain = speech.whisper_gain()
-            await self._reply(ask, stream)
+            ask, question = self._sure(text, ask)
+            if question:
+                await self._say(question[0], stream, question[1])
+            else:
+                await self._reply(ask, stream)
         except asyncio.CancelledError:
             if stream:
                 stream.finish()
@@ -434,6 +439,48 @@ class EsphomeEcho:
         finally:
             self.listener = None
             listener.close()
+
+    unsure = None                                                 # (testo, quando) se ha chiesto "Hai detto …?"
+
+    def _sure(self, text, ask):
+        """(messaggio per l'agente, None), oppure (_, (cosa dire, riascoltare)) se non è sicuro di aver capito: come Alexa,
+        meglio una domanda di un'azione sbagliata. Una volta sola: se non capisce nemmeno la seconda lascia stare."""
+        before, self.unsure = self.unsure, None
+        before = before[0] if before and time.monotonic() - before[1] < 90 else None
+        if before is not None:
+            if before and speech.YES.fullmatch(text):
+                log.info("%s: confermato: %r", self.name, before)
+                return before, None
+            if speech.FORGET.fullmatch(text):
+                return ask, ("Va bene.", False)
+            if speech.NO.fullmatch(text):
+                self.unsure = "", time.monotonic()
+                return ask, ("Ripeti pure.", True)
+            ask = re.sub(r"^\W*no\b(?:\W+(?:ho detto|dicevo|intendevo|volevo dire)\b)?[\s,.:]+", "", ask, flags=re.I)
+        sure = getattr(text, "sure", 1.0)
+        if sure >= c.STT_CONFIDENCE or not c.FOLLOWUP or speech.is_stop(text) or before and speech.same_words(before, ask):
+            return ask, None
+        if before is not None:
+            log.info("%s: ancora non sicuro (%.2f): lascio stare", self.name, sure)
+            return ask, ("Scusa, non ho capito.", False)
+        repeat = len(text.split()) < 2 or sure < c.STT_CONFIDENCE - 0.2      # così incerto che ridirlo non serve
+        log.info("%s: non sono sicuro di aver capito (%.2f): chiedo %s", self.name, sure, "di ripetere" if repeat else "conferma")
+        self.unsure = "" if repeat else ask, time.monotonic()
+        return ask, ("Scusa, non ho capito. Puoi ripetere?" if repeat else f"Non ho capito bene. Hai detto: {text.rstrip(' .!?,')}?", True)
+
+    async def _say(self, text, stream, listen):
+        """Una frase del bridge al posto della risposta dell'agente."""
+        log.info("%s: %s", self.name, text)
+        self._send(Ev.VOICE_ASSISTANT_INTENT_START)
+        try:
+            await stream.feed_sentence(text)
+        except (OSError, speech.VoiceError) as e:
+            log.error("%s: voce non disponibile: %s", self.name, speech.why(e))
+            text, listen, self.unsure = speech.VOICE_PHRASE, False, None
+            stream.say_ready(text)
+        self._send(Ev.VOICE_ASSISTANT_INTENT_PROGRESS, {"tts_start_streaming": "1"})
+        self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "1" if listen else "0"})
+        self._speak_end(stream, text)
 
     def _think(self):
         self._thinking_at = time.monotonic()
