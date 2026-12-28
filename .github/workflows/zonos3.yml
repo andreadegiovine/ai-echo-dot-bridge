@@ -1,0 +1,66 @@
+# Compila il motore della voce "ginevra" (ZONOS3-Mini di Zyphra, licenza MIT) e lo pubblica nelle release: Debian 13 non ha un Rust
+# abbastanza nuovo per compilarlo nel container. Per passare a una versione nuova: ZONOS3_REF e TAG qui, ENGINE in echobridge/ginevra.py.
+name: Motore ZONOS3
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/zonos3.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ZONOS3_REF: 9d9dfaae33f8b8303f22966e7b047fb976f261b2
+  TAG: zonos3-9d9dfaa
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: C'è già?
+        id: have
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "yes=1" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Sorgenti
+        if: steps.have.outputs.yes != '1'
+        run: |
+          git init zonos3 && cd zonos3
+          git remote add origin https://github.com/Zyphra/ZONOS3-Mini.git
+          git fetch --depth 1 origin "$ZONOS3_REF"
+          git checkout --quiet FETCH_HEAD
+          git submodule update --init --depth 1 servers/ggml/ggml third_party/zyphra-textnorm
+
+      - name: Compila (AVX2, un file solo)
+        if: steps.have.outputs.yes != '1'
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cd zonos3/servers/ggml
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
+            -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON
+          cmake --build build -j"$(nproc)" --target zonos3-server
+
+      - name: Pubblica
+        if: steps.have.outputs.yes != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$TAG/licenze"
+          strip -o "$TAG/zonos3-server" zonos3/servers/ggml/build/zonos3-server
+          ldd "$TAG/zonos3-server"
+          cp zonos3/LICENSE zonos3/NOTICE "$TAG/licenze/"
+          cp -r zonos3/third_party/licenses "$TAG/licenze/"
+          cp zonos3/servers/ggml/ggml/LICENSE "$TAG/licenze/ggml-LICENSE"
+          for f in LICENSE NOTICE; do cp "zonos3/third_party/zyphra-textnorm/$f" "$TAG/licenze/zyphra-textnorm-$f"; done
+          cp -r zonos3/third_party/zyphra-textnorm/licenses "$TAG/licenze/zyphra-textnorm"
+          tar czf "$TAG-x86_64.tar.gz" "$TAG"
+          sha256sum "$TAG-x86_64.tar.gz" > "$TAG-x86_64.tar.gz.sha256"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "Motore ZONOS3 ($TAG)" \
+            --notes "zonos3-server di https://github.com/Zyphra/ZONOS3-Mini, commit $ZONOS3_REF, compilato senza modifiche per x86_64 con AVX2. Lo scarica VOICE=ginevra bash install.sh. Licenze nell'archivio." \
+            "$TAG-x86_64.tar.gz" "$TAG-x86_64.tar.gz.sha256"

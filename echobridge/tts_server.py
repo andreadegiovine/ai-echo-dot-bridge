@@ -1,8 +1,9 @@
-"""Voci italiane alternative (Piper "serena", oppure sherpa-onnx) dietro lo stesso protocollo Wyoming:
+"""Voci italiane alternative (Piper "serena", ZONOS3 "ginevra", oppure sherpa-onnx) dietro lo stesso protocollo Wyoming:
     python -m echobridge.tts_server --voice kokoro-sara --uri tcp://127.0.0.1:10200 --data-dir <cartella>
 Il modello viene scaricato al primo avvio (serena da Hugging Face, le altre da GitHub). La voce chiesta dal client è ignorata: vale --voice."""
 import argparse
 import asyncio
+import contextlib
 import functools
 import hashlib
 import logging
@@ -23,6 +24,8 @@ from wyoming.event import Event
 from wyoming.info import Attribution, Describe, Info, TtsProgram, TtsVoice
 from wyoming.server import AsyncEventHandler, AsyncServer
 from wyoming.tts import Synthesize
+
+from . import ginevra
 
 log = logging.getLogger("tts")
 URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{}.tar.bz2"
@@ -136,9 +139,53 @@ class Synth:
         a = self.tts.generate(spoken(text), g)
         return (np.clip(np.array(a.samples, dtype=np.float32), -1, 1) * 32767).astype("<i2").tobytes(), a.sample_rate
 
-    async def say(self, text):
+    async def stream(self, text):
+        """(frequenza, pcm a 16 bit) a pezzi: qui uno solo."""
         async with self.lock:
-            return await asyncio.to_thread(self._say, text)
+            pcm, rate = await asyncio.to_thread(self._say, text)
+        yield rate, pcm
+
+
+def double(pcm: bytes) -> bytes:
+    """Da 22050 a 44100 Hz: a risposta cominciata l'Echo non può cambiare formato."""
+    x = np.frombuffer(pcm, "<i2").astype(np.float32)
+    if not len(x):
+        return pcm
+    y = np.fft.irfft(np.pad(np.fft.rfft(x), (0, len(x) + 1 - (len(x) // 2 + 1))), 2 * len(x)) * 2
+    return np.clip(y, -32768, 32767).astype("<i2").tobytes()
+
+
+class Ginevra:
+    """Ginevra, e Serena quando il suo motore non risponde: l'Echo non deve restare muto."""
+    voice = "ginevra"
+
+    def __init__(self, data_dir, threads, speed, style):
+        self.engine = ginevra.Ginevra(data_dir, threads, speed, style)
+        self.spare = functools.partial(Synth, "serena", data_dir, threads, speed)
+        self.serena, self.lock = None, asyncio.Lock()
+
+    async def start(self):
+        try:
+            await self.engine.start()
+        except Exception as e:                                   # noqa: BLE001
+            log.error("ginevra non disponibile, uso serena: %s", e)
+
+    async def stream(self, text):
+        async with self.lock:                                    # una frase alla volta: usa già tutti i core
+            begun = False
+            try:
+                async with contextlib.aclosing(self.engine.stream(spoken(text))) as parts:
+                    async for pcm in parts:
+                        begun = True
+                        yield ginevra.RATE, pcm
+                return
+            except RuntimeError as e:
+                log.error("ginevra: %s%s", e, "" if begun else "; questa frase la dice serena")
+                if begun:                                        # non la ripete da capo
+                    return
+            self.serena = self.serena or await asyncio.to_thread(self.spare)
+            async for rate, pcm in self.serena.stream(text):
+                yield 2 * rate, double(pcm)
 
 
 class Handler(AsyncEventHandler):
@@ -154,30 +201,44 @@ class Handler(AsyncEventHandler):
                                                         description="Voci italiane", version=None, voices=[v])]).event())
         elif Synthesize.is_type(ev.type):
             text = Synthesize.from_event(ev).text
+            started = False
             try:
-                pcm, rate = await self.synth.say(text) if re.search(r"\w", text) else (b"", 24000)
+                if re.search(r"\w", text):
+                    async with contextlib.aclosing(self.synth.stream(text)) as parts:
+                        async for rate, pcm in parts:
+                            if not started:
+                                started = True
+                                await self.write_event(AudioStart(rate=rate, width=2, channels=1).event())
+                            for i in range(0, len(pcm), 8192):
+                                await self.write_event(AudioChunk(rate=rate, width=2, channels=1, audio=pcm[i:i + 8192]).event())
+            except ConnectionError:                              # il bridge non la vuole più ("Alexa, stop"): si smette di generarla
+                return False
             except Exception as e:                               # noqa: BLE001
                 log.exception("sintesi non riuscita")
                 await self.write_event(Error(text=str(e)).event())
                 return True
-            await self.write_event(AudioStart(rate=rate, width=2, channels=1).event())
-            for i in range(0, len(pcm), 8192):
-                await self.write_event(AudioChunk(rate=rate, width=2, channels=1, audio=pcm[i:i + 8192]).event())
+            if not started:
+                await self.write_event(AudioStart(rate=24000, width=2, channels=1).event())
             await self.write_event(AudioStop().event())
         return True
 
 
 async def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--voice", choices=sorted(VOICES), required=True)
+    p.add_argument("--voice", choices=sorted([*VOICES, "ginevra"]), required=True)
     p.add_argument("--uri", default="tcp://127.0.0.1:10200")
     p.add_argument("--data-dir", required=True)
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--speed", type=float, default=1.0)
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    synth = Synth(a.voice, a.data_dir, a.threads, a.speed)
-    await synth.say("Pronto.")                                   # la prima frase vera parte subito
+    if a.voice == "ginevra":
+        synth = Ginevra(a.data_dir, a.threads, a.speed, os.environ.get("TTS_STYLE") or ginevra.STYLE)
+        await synth.start()
+    else:
+        synth = Synth(a.voice, a.data_dir, a.threads, a.speed)
+    async for _ in synth.stream("Pronto."):                      # la prima frase vera parte subito
+        pass
     log.info("voce %s pronta su %s", a.voice, a.uri)
     await AsyncServer.from_uri(a.uri).run(functools.partial(Handler, synth))
 

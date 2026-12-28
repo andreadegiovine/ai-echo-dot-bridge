@@ -51,6 +51,7 @@ STT_LANG = env("STT_LANG", "it")
 TTS_URI = env("TTS_URI", "tcp://127.0.0.1:10200")
 TTS_VOICE = env("TTS_VOICE", "it_IT-paola-medium")
 TTS_SPEED = env("TTS_SPEED", "1.0")                   # la usa il servizio della voce; qui solo per le frasi pronte
+TTS_STYLE = env("TTS_STYLE", "")                      # come sopra
 
 LLM_URL = env("LLM_URL", "http://127.0.0.1:8080/v1/chat/completions")
 LLM_MODEL = env("LLM_MODEL", "local")

@@ -626,7 +626,7 @@ _ready: dict[str, tuple] = {}                                    # testo -> (for
 
 
 def _ready_path(text):
-    key_ = hashlib.sha256(f"{c.TTS_URI}|{c.TTS_VOICE}|{c.TTS_SPEED}|{text}".encode()).hexdigest()[:16]
+    key_ = hashlib.sha256(f"{c.TTS_URI}|{c.TTS_VOICE}|{c.TTS_SPEED}|{c.TTS_STYLE}|{text}".encode()).hexdigest()[:16]
     return os.path.join(c.STATE_DIR, "frasi", key_ + ".wav")
 
 

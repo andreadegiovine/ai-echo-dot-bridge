@@ -4,7 +4,7 @@
 # Variabili opzionali: STT (cohere, parakeet, turbo, qwen, oppure un modello faster-whisper; resta salvata in echo-bridge.env come STT_MODEL),
 # STT2: secondo motore insieme al primo (stessi valori, diverso da STT; off lo toglie; resta salvato come STT2_MODEL),
 # THREADS (default nproc; resta salvata),
-# VOICE: serena, kokoro-sara, supertonic-f1 … supertonic-f5, dii, oppure una voce Piper (default it_IT-paola-medium); VOICE_SPEED (es. 1.1).
+# VOICE: serena, ginevra, kokoro-sara, supertonic-f1 … supertonic-f5, dii, oppure una voce Piper (default it_IT-paola-medium); VOICE_SPEED (es. 1.1).
 # VOICE e VOICE_SPEED restano salvate in echo-bridge.env (TTS_VOICE, TTS_SPEED) per gli aggiornamenti.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -27,11 +27,18 @@ stt_cmd() {   # stt_cmd <motore>: modulo e parametri
 }
 VOICE=${VOICE:-$(saved TTS_VOICE)}; VOICE=${VOICE:-it_IT-paola-medium}
 VOICE_SPEED=${VOICE_SPEED:-$(saved TTS_SPEED)}; VOICE_SPEED=${VOICE_SPEED:-1.0}
-[[ $VOICE =~ ^(serena|kokoro-sara|supertonic-f[1-5]|dii|[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z_]+)$ ]] || { echo "VOICE=$VOICE non esiste"; exit 1; }
+[[ $VOICE =~ ^(serena|ginevra|kokoro-sara|supertonic-f[1-5]|dii|[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z_]+)$ ]] || { echo "VOICE=$VOICE non esiste"; exit 1; }
 [[ $VOICE_SPEED =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ ! $VOICE_SPEED =~ ^0+(\.0+)?$ ]] || { echo "VOICE_SPEED: serve un numero maggiore di 0, es. 1.1"; exit 1; }
 THREADS=${THREADS:-$(saved THREADS)}; THREADS=${THREADS:-$(nproc)}
 [[ $THREADS =~ ^[1-9][0-9]*$ ]] || { echo "THREADS=$THREADS non valido"; exit 1; }
 APP=/opt/echo-bridge
+
+if [ $VOICE = ginevra ]; then
+  grep -qw avx2 /proc/cpuinfo || { echo "VOICE=ginevra ha bisogno di un processore con AVX2: usa VOICE=serena"; exit 1; }
+  RAM=$(awk '/^MemTotal/{print int($2/1024)}' /proc/meminfo)
+  NEED=$([[ "$STT $STT2" == *cohere* ]] && echo 5600 || echo 4600)
+  [ "$RAM" -ge $NEED ] || echo "ATTENZIONE: $RAM MB di RAM sono pochi per ginevra con STT=$STT: portane almeno 6144 al container (su Proxmox: pct set <CTID> --memory 6144)"
+fi
 
 echo "==> Pacchetti di sistema"
 apt-get update
@@ -60,9 +67,9 @@ for kv in "TTS_VOICE=$VOICE" "TTS_SPEED=$VOICE_SPEED" "STT_MODEL=$STT" "STT2_MOD
 done
 [ "$THREADS" = "$(nproc)" ] && sed -i '/^THREADS=/d' $ENV_FILE || { sed -i '/^THREADS=/d' $ENV_FILE; echo "THREADS=$THREADS" >> $ENV_FILE; }
 sed -i 's/^LLM_TIMEOUT=120$/LLM_TIMEOUT=300/' $ENV_FILE               # il valore di prima, troppo poco per i tool lunghi
-for k in WYO_WHISPER_INITIAL_PROMPT STT_VOCABULARY VAD_RANGE_DB VOICE_ISOLATION; do grep -q "^$k=" $ENV_FILE || grep "^$k=" echo-bridge.env >> $ENV_FILE; done
+for k in WYO_WHISPER_INITIAL_PROMPT STT_VOCABULARY VAD_RANGE_DB VOICE_ISOLATION TTS_STYLE; do grep -q "^$k=" $ENV_FILE || grep "^$k=" echo-bridge.env >> $ENV_FILE; done
 case $VOICE in
-  serena|kokoro-sara|supertonic-f[1-5]|dii)
+  serena|ginevra|kokoro-sara|supertonic-f[1-5]|dii)
     TTS_CMD="echobridge.tts_server --voice $VOICE --speed $VOICE_SPEED --threads $THREADS --data-dir /var/lib/echo-bridge/voci" ;;
   *)
     TTS_CMD="wyoming_piper --voice $VOICE --length-scale $(awk "BEGIN{print 1/$VOICE_SPEED}") --data-dir /var/lib/echo-bridge/piper" ;;
@@ -99,12 +106,13 @@ fi
 
 cat > /etc/systemd/system/wyoming-piper.service <<EOF
 [Unit]
-Description=Wyoming TTS (Piper, Kokoro o Supertonic)
+Description=Wyoming TTS ($VOICE)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 User=echobridge
+EnvironmentFile=/etc/echo-bridge/echo-bridge.env
 ExecStart=$APP/venv/bin/python -m $TTS_CMD --uri tcp://127.0.0.1:10200
 WorkingDirectory=$APP
 Restart=always
@@ -135,12 +143,14 @@ EOF
 
 systemctl daemon-reload
 systemctl enable $SERVICES
+STARTED=$(date +%s)
 systemctl restart $SERVICES          # anche in aggiornamento: nuovi modelli e versioni
 echo "==> Attendo che STT e TTS scarichino i modelli e siano pronti (prima volta: qualche minuto)"
 for port in $PORTS; do
-  for i in $(seq 1 120); do nc -z 127.0.0.1 $port && break; sleep 5; done
+  for i in $(seq 1 240); do nc -z 127.0.0.1 $port && break; sleep 5; done
   nc -z 127.0.0.1 $port && echo "    porta $port pronta" || echo "    porta $port NON pronta: journalctl$(printf " -u %s" $SERVICES)"
 done
+[ $VOICE != ginevra ] || journalctl -u wyoming-piper --since "@$STARTED" -o cat | grep -o "ginevra[: ].*" | tail -1 | sed 's/^/    /' || true
 if systemctl is-active --quiet echo-bridge; then systemctl restart echo-bridge; echo "==> echo-bridge riavviato"; fi
 echo
 echo "Fatto. Ora:"

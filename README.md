@@ -159,6 +159,7 @@ Lo script:
 |---|---|---|---|
 | `it_IT-paola-medium` (predefinita) | Piper | circa 0,2 s | 79 MB |
 | `serena` (consigliata) | Piper | 0,1–0,9 s | 109 MB |
+| `ginevra` (la più naturale) | ZONOS3-Mini | comincia dopo 1,2–1,5 s | 1,1 GB |
 | `dii` | Piper | circa 0,2 s | 79 MB |
 | `kokoro-sara` | Kokoro | 1–3 s | 384 MB |
 | `supertonic-f1` … `supertonic-f5` | Supertonic 3 | 1–2 s | 139 MB |
@@ -167,6 +168,18 @@ Sono femminili e italiane. La voce originale di Alexa non è disponibile fuori d
 [`echobridge/tts_server.py`](echobridge/tts_server.py), che prima della sintesi scrive in parole numeri, ore e simboli.
 `serena` è di Marco Baccarani ([Hugging Face](https://huggingface.co/committa/it_IT-serena-high), CC BY 4.0), addestrata su
 audio sintetico di Qwen3-TTS.
+
+**Ginevra** è una voce di [ZONOS3-Mini](https://github.com/Zyphra/ZONOS3-Mini) di Zyphra (pesi Apache 2.0, motore MIT), qui più giovane,
+calma e colloquiale dell'originale. Gira tutta sul processore:
+
+- **Serve** un processore con AVX2 e circa 1,9 GB di RAM in più: con `STT=cohere` dai al container **6 GB** (su Proxmox
+  `pct set <CTID> --memory 6144`).
+- **Velocità.** Genera poco più in fretta di come parla (0,7 s di calcolo per ogni secondo di voce, su 4 core), quindi l'audio esce mentre
+  viene generato. Alla fine `install.sh` scrive i valori del tuo processore; se è più lento della voce, le frasi lunghe partono più tardi ma senza interrompersi.
+- **Riserva.** Se il motore non risponde, la frase la dice Serena. Nel log: `journalctl -u wyoming-piper | grep ginevra`.
+- **Stile.** `TTS_STYLE` in `echo-bridge.env` ha gli stessi cursori di [Zonos Voice Studio](https://zyphra.com/zonos3-mini/localplayground),
+  per esempio `TTS_STYLE="age=-1 intonation=1 chatty=1.5 calm=1.5"`. Poi `systemctl restart wyoming-piper echo-bridge`.
+- **Motore.** Lo compila [`zonos3.yml`](.github/workflows/zonos3.yml) dai sorgenti di Zyphra e lo pubblica nelle release di questo repository.
 
 ### A4. Collega l'agente
 
