@@ -150,7 +150,7 @@ for port in $PORTS; do
   for i in $(seq 1 240); do nc -z 127.0.0.1 $port && break; sleep 5; done
   nc -z 127.0.0.1 $port && echo "    porta $port pronta" || echo "    porta $port NON pronta: journalctl$(printf " -u %s" $SERVICES)"
 done
-[ $VOICE != ginevra ] || journalctl -u wyoming-piper --since "@$STARTED" -o cat | grep -o "ginevra[: ].*" | tail -1 | sed 's/^/    /' || true
+[ $VOICE != ginevra ] || journalctl -u wyoming-piper --since "@$STARTED" -o cat | grep -oE "ginevra(: comincia| non disponibile).*" | tail -1 | sed 's/^/    /' || true
 if systemctl is-active --quiet echo-bridge; then systemctl restart echo-bridge; echo "==> echo-bridge riavviato"; fi
 echo
 echo "Fatto. Ora:"
