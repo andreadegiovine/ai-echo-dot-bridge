@@ -203,7 +203,10 @@ nano /etc/echo-bridge/echo-bridge.env
 - **Unica eccezione, le domande di seguito:** se la risposta si chiude con una domanda (anche seguita da una o
   due frasi brevi, oppure "Dimmi quale…") l'Echo riascolta senza "Alexa" per `FOLLOWUP_WAIT_S` secondi (10), e nella
   richiesta successiva il bridge mette anche la domanda e la risposta di prima, altrimenti un "sì" non avrebbe senso.
-  Per non mandarle, per esempio se il server tiene già la conversazione: `FOLLOWUP_CONTEXT=0`. Per non riascoltare affatto: `FOLLOWUP=0`.
+  Con `VOICE_ISOLATION=1` risponde solo la voce di chi ha chiesto, o una di casa che il bridge conosce già: così l'Echo non si mette a
+  dialogare con la TV. "Stop" e le risposte sotto il secondo ("sì", "la seconda") passano sempre; se vuole rispondere qualcun altro basta
+  "Alexa". Nel log: `non è la voce di chi ha chiesto`. Per far rispondere chiunque: `FOLLOWUP_VOICE=0`.
+  Per non mandare la domanda e la risposta di prima, per esempio se il server tiene già la conversazione: `FOLLOWUP_CONTEXT=0`. Per non riascoltare affatto: `FOLLOWUP=0`.
 
 ### A5. Autotest del container (ancora senza Echo)
 

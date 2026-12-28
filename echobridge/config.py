@@ -84,6 +84,7 @@ PUBLIC_HOST = env("PUBLIC_HOST", "")                 # vuoto: l'indirizzo con cu
 API_TOKEN = env("API_TOKEN", "")                     # se impostato, richiesto da /api e /mcp (Authorization: Bearer)
 FOLLOWUP = flag("FOLLOWUP", True)                    # risposta con una domanda alla fine: l'Echo riascolta senza "Alexa"
 FOLLOWUP_WAIT_S = env("FOLLOWUP_WAIT_S", 10.0, float)  # quanto aspetta che tu cominci a rispondere alla domanda
+FOLLOWUP_VOICE = flag("FOLLOWUP_VOICE", True)        # alla domanda risponde solo chi ha chiesto o una voce di casa, non la TV
 FOLLOWUP_CONTEXT = flag("FOLLOWUP_CONTEXT", True)    # nella domanda di seguito manda anche la domanda/risposta prima
 TIMEZONE = env("TIMEZONE", "")                       # es. Europe/Rome; vuoto: quello del container
 HOME_LATITUDE = env("HOME_LATITUDE", "")

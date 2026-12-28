@@ -95,6 +95,7 @@ class EsphomeEcho:
         self.run_task = None
         self.listener = None
         self.followup = None                        # (domanda, risposta, quando) se l'ultima risposta era una domanda
+        self.reopens = False                        # dopo questa risposta l'Echo riascolta da solo
         self.last_active = 0.0
         self.keys = KeyStore()
         self.url_music = Music(self)                  # musica dal media player (pausa e ripresa fatte dal bridge)
@@ -306,7 +307,10 @@ class EsphomeEcho:
         asked = [x[-1] for x in (self.followup, self.unsure) if x]
         # hassmic manda la wake word anche quando riapre l'ascolto da solo: conta solo la domanda appena fatta
         answer = bool(asked) and time.monotonic() - max(asked) < 90
-        self.listener = speech.Listener(c.FOLLOWUP_WAIT_S if answer else None)
+        alone, self.reopens = answer and self.reopens, False      # riaperto dall'Echo; se invece hai detto "Alexa" vale chiunque
+        if not alone:
+            self.asker = None
+        self.listener = speech.Listener(c.FOLLOWUP_WAIT_S if answer else None, self.asker if c.FOLLOWUP_VOICE else None)
         self.last_active = time.monotonic()
         self.hub.last_echo = self
         log.info("%s: richiesta (%s)", self.name, wake_word_phrase or "tasto o domanda di seguito")
@@ -399,6 +403,7 @@ class EsphomeEcho:
             whispered, why = await self._whispered(tonal, seq_before)
             if text_task:
                 text, ask = await text_task
+            self.asker = self.asker or listener.who
             log.info("%s: hai detto: %r%s", self.name, text,
                      f" (sussurrato, {why}: risposta a {c.WHISPER_GAIN_DB:+.0f} dB)" if whispered else "")
             if not text:
@@ -440,6 +445,7 @@ class EsphomeEcho:
             self.listener = None
             listener.close()
 
+    asker = None                                                  # impronta della voce di chi ha cominciato questo dialogo
     unsure = None                                                 # (testo, quando) se ha chiesto "Hai detto …?"
 
     def _sure(self, text, ask):
@@ -480,6 +486,7 @@ class EsphomeEcho:
             stream.say_ready(text)
         self._send(Ev.VOICE_ASSISTANT_INTENT_PROGRESS, {"tts_start_streaming": "1"})
         self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "1" if listen else "0"})
+        self.reopens = listen
         self._speak_end(stream, text)
 
     def _think(self):
@@ -552,6 +559,7 @@ class EsphomeEcho:
         if ask_again:
             self.followup = (text, reply, time.monotonic())
         self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "1" if ask_again else "0"})
+        self.reopens = ask_again
         if not stream.started:
             log.warning("%s: l'agente non ha detto niente", self.name)
             stream.finish()

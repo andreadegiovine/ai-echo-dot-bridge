@@ -243,9 +243,12 @@ class Listener:
     finito (fine richiesta sentita sull'Echo), poi await result() -> (pcm o None, quota di parlato con tono) e
     await hear(pcm). Con STT_EARLY la trascrizione comincia già alla prima pausa: se non dici altro l'audio è lo stesso, e
     quando la frase è chiusa il testo è pronto o quasi; se riprendi a parlare viene buttata. close() alla fine.
+    asked: di chi era la domanda (isolate.voiceprint), se l'Echo riascolta da solo: una voce diversa e sconosciuta, come quella
+    della TV, è come non aver sentito niente.
     Appena riconosce chi parla (isolate.py) decide sull'audio con la sua voce sola, e la frase finisce quando finisce lui."""
 
-    def __init__(self, no_speech_s=None):
+    def __init__(self, no_speech_s=None, asked=None):
+        self.asked, self.who = asked, None                       # who: di chi è l'ultima frase capita
         self.no_speech_s = c.NO_SPEECH_S if no_speech_s is None else no_speech_s
         self.voiced_s = 0.0                                      # quanto parlato c'era nell'ultimo result()
         self.ended = False                                       # l'Echo ha chiuso il microfono
@@ -300,14 +303,26 @@ class Listener:
         if c.SAVE_AUDIO > 0:
             save_audio(self.heard or pcm, name)                  # com'era, non isolata
         around, heard = self.around, self.heard                  # prima di un altro result()
+        who, known = isolate.voiceprint(heard or pcm), self.track.on
         if self.info:
             log.info("%s", self.info)
         said = await self._hear(pcm)
         if not said[0] and heard and heard != pcm and self.voiced_s >= 1.2:      # più di "Alexa", ma isolato non dice niente
             said = await hear(heard)
-        if said[0] and around:
+        if said[0] and self.asked and not known and not is_stop(said[0]) and (why := await self._stranger(who)):
+            log.info("ignoro %r: non è la voce di chi ha chiesto (%s)", said[0], why)
+            return Heard(""), ""
+        self.who = who
+        if said[0] and around and (known or not self.asked):     # nel dubbio la TV non diventa una voce di casa
             isolate.learn(around, name)
         return said
+
+    async def _stranger(self, who):
+        try:
+            return await isolate.stranger(who, self.asked)
+        except Exception as e:                                    # noqa: BLE001
+            log.warning("voce di chi risponde non controllata: %s", why(e))
+            return ""
 
     async def _hear(self, pcm):
         early, self.early = self.early, None

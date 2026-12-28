@@ -18,7 +18,7 @@ async def run(parts):
     texts = iter(t for _, t in parts)
 
     class L:
-        ended, no_speech_s, n = False, 6, 0
+        ended, no_speech_s, n, who = False, 6, 0, None
 
         async def result(self):
             if self.n >= len(parts):

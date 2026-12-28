@@ -157,6 +157,30 @@ async def main():
     check("che diventa una seconda voce, non ancora pronta", sorted((len(v.clips) > 1, v.ready) for v in e.voices) == [(False, False), (True, True)],
           str([(v.name, len(v.clips)) for v in e.voices]))
 
+    # l'Echo riascolta da solo: risponde chi ha chiesto, la TV no. Una voce ben diversa: quelle di espeak si somigliano
+    FAR = "it+f5", 99
+    mine, theirs = (isolate.voiceprint(isolate.ints(room(say(v, "Alexa, che ore sono adesso per favore")))) for v in (ME, FAR))
+    show = room(say(FAR, "e adesso passiamo la linea allo studio per le previsioni del tempo"), 0.6, 2)
+    voices, e.voices, learn, learned = e.voices, (), isolate.learn, []
+    isolate.learn = lambda pcm, name: learned.append(name)
+    answers = {}
+    for name, audio, asked in (("chi ha chiesto", x, mine), ("la TV", show, mine), ("dopo Alexa", show, None), ("lei, se ha chiesto lei", show, theirs)):
+        answers[name] = (await listen(audio, hear, speech.Listener(asked=asked)))[0]
+    check("riascolto: solo chi ha chiesto", list(answers.values()) == ["ciao", "", "ciao", "ciao"], str(answers))
+    check("dalle risposte non impara voci nuove", len(learned) == 1, str(len(learned)))
+    brief = isolate.voiceprint(isolate.ints(room(say(ME, "ora"))))
+    tv_print, my_print = (isolate.voiceprint(isolate.ints(a)) for a in (show, x))
+    check("domanda breve, nessuna voce nota: passa", await isolate.stranger(tv_print, brief) == "")
+    e.voices = voices
+    check("domanda breve: confronta con le voci di casa", await isolate.stranger(tv_print, brief) and not await isolate.stranger(my_print, brief))
+    check("risponde una voce di casa", (await listen(x, hear, speech.Listener(asked=theirs)))[0] == "ciao")
+    isolate.learn = learn
+
+    async def stop(pcm):
+        return "stop", "stop"
+    check("\"stop\" passa sempre", (await listen(show, stop, speech.Listener(asked=mine)))[0] == "stop")
+    check("troppo breve per dirlo: passa", await isolate.stranger(isolate.voiceprint(isolate.ints(room(say(FAR, "sì")))), mine) == "")
+
     real = isolate.Track.push
     isolate.Track.push = lambda self, pcm: 1 / 0
     _, long, at, lis = await listen(x, hear)

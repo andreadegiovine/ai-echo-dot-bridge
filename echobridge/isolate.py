@@ -47,6 +47,8 @@ MAYBE = 0.35                                                      # sotto è di 
 SAME = 0.48                                                      # per aggiungere un campione, o unire due voci
 CLIPS, MAX_CLIPS, MAX_VOICES = 3, 12, 20                         # campioni che servono; quanti tenerne; quante voci
 STEADY_DB, SNR_DB = 1.6, 10                                      # pulita: sottofondo costante (il ronzio lo è, la TV no) e lontano
+SPEECH_S = 1.0                                                   # "sì", "la seconda": troppo poco per dire di chi è la voce
+ALIKE, LONG_S, LONG_ALIKE = 0.25, 3.0, 0.32                       # sotto questa somiglianza non è chi ha chiesto; se parla a lungo si capisce meglio
 QUIET_DB = 22                                                    # così lontano può anche variare: è la stanza che risuona, non la TV
 KEEP = 0.5                                                       # quanto originale resta sotto la voce isolata
 LITTLE_DB = -15                                                  # ha tolto meno di così: niente da isolare
@@ -330,6 +332,37 @@ def _scan(e):
                                                              for v in e.voices) or "nessuna voce ancora, le imparo dalle prossime richieste")
     except Exception:                                             # noqa: BLE001
         log.exception("isolamento della voce: registrazioni non lette")
+
+
+def voiceprint(pcm: bytes):
+    """Future con (impronta, secondi di parlato) di una frase, calcolata in un altro thread. None se l'isolamento è spento."""
+    e = engine
+    if e is None:
+        return None
+
+    def work():
+        x, vad = floats(pcm), SileroVoiceActivityDetector()
+        f = x[:len(x) // BLOCK * BLOCK].reshape(-1, BLOCK)
+        voice = f[np.convolve([vad(ints(b)) > 0.5 for b in f], np.ones(3), "same") > 0].ravel() if len(f) else x[:0]
+        return (e.print_of(voice) if len(voice) >= SPEECH_S * RATE else None), len(voice) / RATE
+    return e.pool.submit(work)
+
+
+async def stranger(answer, asked) -> str:
+    """Perché chi ha risposto non è chi ha chiesto né una voce di casa, "" se lo è o non si può dire. Due Future di voiceprint()."""
+    e = engine
+    if e is None or answer is None or asked is None:
+        return ""
+    (one, long), (who, _) = await asyncio.wrap_future(answer), await asyncio.wrap_future(asked)
+    prints = [v.print for v in e.voices if v.ready]
+    if who is not None:
+        prints.append(who)
+    elif long < LONG_S:                                           # la domanda era troppo breve: si ignora solo chi parla a lungo, come la TV
+        return ""
+    if one is None or not prints:
+        return ""
+    like = max(float(one @ p) for p in prints)
+    return f"{long:.1f} s, somiglianza {like:.2f}" if like < (LONG_ALIKE if long >= LONG_S else ALIKE) else ""
 
 
 def learn(pcm: bytes, name: str):
