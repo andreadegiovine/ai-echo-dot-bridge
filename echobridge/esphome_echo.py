@@ -45,6 +45,22 @@ def _jsonable(obj):
     return obj
 
 
+def pick_wake_word(words, now, name, lang):
+    """La wake word da attivare, None per lasciare quella che c'è. name: WAKE_WORD, un id ("alexa-it-IT") o una parola."""
+    def plain(w):
+        return w.wake_word.split(" (")[0].lower()                 # due modelli della stessa parola: "Alexa (it-IT)"
+
+    def spoken(w):
+        return any(x.split("-")[0] == lang for x in w.trained_languages)
+    if name:
+        exact = [w for w in words if w.id.lower() == name.lower()]
+        same = [w for w in words if plain(w) == name.lower()]
+        return next(iter(exact or [w for w in same if spoken(w)] or same), None)
+    if now is None or spoken(now):
+        return None
+    return next((w for w in words if plain(w) == plain(now) and spoken(w)), None)
+
+
 class KeyStore:
     """Chiavi API degli Echo (come le tiene Home Assistant): STATE_DIR/keys/<host_porta>, permessi 600."""
 
@@ -217,6 +233,7 @@ class EsphomeEcho:
                 self.hub.spawn(self.ss_music.setup())
             log.info("%s: collegato a \"%s\" (%s, cifrato: %s, %d entità)", self.label, self.name, self.info.model,
                      "sì" if key else "no", len(ents))
+            self.hub.spawn(self._choose_wake_word())
             try:
                 self.planner.on_connect()
             except Exception:                                     # noqa: BLE001 - non deve impedire il collegamento
@@ -231,6 +248,31 @@ class EsphomeEcho:
                 await cli.disconnect()
             except Exception:                                     # noqa: BLE001
                 pass
+
+    async def _choose_wake_word(self):
+        """Il modello che riconosce "Alexa": lo sceglie il bridge, come farebbe Home Assistant. Quello del firmware è in inglese
+        americano; se dalla pagina dell'Echo è stato scaricato quello italiano passa a quello, che sente meglio da lontano."""
+        cli = self.cli
+        try:
+            conf = await cli.get_voice_assistant_configuration(5)
+            words, active = conf.available_wake_words, list(conf.active_wake_words)
+            now = next((w for w in words if active and w.id == active[0]), None)
+            want = pick_wake_word(words, now, c.WAKE_WORD, c.STT_LANG)
+            if want is None:
+                if c.WAKE_WORD:
+                    log.warning("%s: WAKE_WORD=%s non c'è sull'Echo. Ci sono: %s", self.name, c.WAKE_WORD, ", ".join(w.id for w in words) or "nessuna")
+            elif want is not now:
+                await cli.set_voice_assistant_configuration([want.id] + [i for i in active[1:] if i != want.id])
+                active = (await cli.get_voice_assistant_configuration(5)).active_wake_words
+                if want.id not in active:
+                    log.warning("%s: wake word: l'Echo non ha accettato \"%s\"", self.name, want.id)
+                    return
+            if want or now:
+                w = want or now
+                log.info("%s: wake word: %s, modello %s (%s)%s", self.name, w.wake_word, w.id, ", ".join(w.trained_languages),
+                         "" if w is now else f", prima {now.id if now else 'nessuna'}")
+        except (api.APIConnectionError, asyncio.TimeoutError) as e:
+            log.warning("%s: wake word non letta dall'Echo: %s", self.name, speech.why(e))
 
     # ------------------------------------------------------------ stati, eventi, azioni
 

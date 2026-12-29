@@ -440,7 +440,7 @@ INFO Echo Dot 3 5695c4: fine risposta (1 frasi)
 | **Musica** | da un URL, anche YouTube, nel lettore Sendspin dell'Echo: come Alexa si abbassa per voce, annunci, timer e sveglie, senza fermarsi; timer per spegnerla ([D2](#d2-musica-dal-tool-sullecho)) |
 | **Più Echo: risponde solo il più vicino** | gli Echo si scambiano la chiave della loro rete attraverso il bridge, come attraverso Home Assistant |
 | **Drop In** tra Echo | `run_action` con `drop_in`; la chiamata va da Echo a Echo |
-| **Impostazioni e sensori** | `echo_status` e `set_entity`: non disturbare, suoni, luce dell'anello, equalizzatore, aggiornamenti. La wake word si sceglie nella pagina impostazioni dell'Echo |
+| **Impostazioni e sensori** | `echo_status` e `set_entity`: non disturbare, suoni, luce dell'anello, equalizzatore, aggiornamenti. La wake word la sceglie il bridge: vedi [Se non ti sente da lontano](#se-non-ti-sente-da-lontano) |
 | **Tasti, wake word, Drop In come eventi** | nel log del bridge e, con `EVENT_WEBHOOK`, inoltrati come POST JSON |
 | **Annunci Bluetooth** ("Connesso a …") | l'Echo li chiede e il bridge li pronuncia |
 | **Aggiornamenti di hassmic** | canale scelto nella pagina impostazioni dell'Echo; installazione con `set_entity` sull'entità di aggiornamento |
@@ -604,6 +604,20 @@ Assistant) non compaiono. Se manca, il motivo è nel log: `niente copertina da �
 | Errore STT o TTS | `journalctl -u wyoming-whisper -u wyoming-piper` |
 | Log dell'Echo | `adb shell cat /data/local/hassmic/boot.log` (USB, oppure `scripts/adb-wifi.sh <ip-echo>`) |
 | Tornare ad Alexa originale | Vedi [Tornare ad Alexa originale](#tornare-ad-alexa-originale) |
+
+### Se non ti sente da lontano
+
+Se "Alexa" detto dall'altra stanza non lo sveglia, la causa più probabile è il modello: quello del firmware è in **inglese americano**.
+Quello italiano lo dà Amazon, si scarica una volta e poi il riconoscimento resta sull'Echo.
+
+1. Pagina impostazioni dell'Echo (`http://<ip-echo>:28931/`), **Models › Download from Amazon**: scegli `amazon.it`, inserisci il
+   codice su `amazon.it/code`, scegli **it-IT** e spunta **Alexa (it-IT)**. Finito, dalla stessa scheda puoi scollegarlo da Amazon.
+2. L'Echo si riavvia e il bridge attiva il modello da solo. Nel log: `wake word: Alexa (it-IT), modello alexa-it-IT (it), prima alexa`.
+   Per un'altra parola, o per tornare a quello del firmware (`WAKE_WORD=alexa`), c'è `WAKE_WORD` in `echo-bridge.env`.
+
+Per misurarlo accendi **Features › Wake word events**, di' "Alexa" dieci volte da lontano e guarda
+`journalctl -u echo-bridge | grep "evento wake_word"`: `detected` è sentito, `near_miss` è sentito ma scartato. Se non compare
+niente la voce gli arriva troppo debole, e il modello può non bastare: prova a spostare l'Echo.
 
 ### Se capisce male
 

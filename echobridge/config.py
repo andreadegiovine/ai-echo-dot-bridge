@@ -95,6 +95,7 @@ ANNOUNCE_TIMEOUT = env("ANNOUNCE_TIMEOUT", 120.0, float)
 NIGHT_START = env("NIGHT_START", "")                 # modalità notte, es. 23:00 (vuoto: spenta)
 NIGHT_END = env("NIGHT_END", "")                     # es. 07:00
 NIGHT_DND = flag("NIGHT_DND", True)                  # di notte "non disturbare" (annunci e promemoria aspettano)
+WAKE_WORD = env("WAKE_WORD", "")                      # vuota: la stessa parola dell'Echo, nel modello di STT_LANG se c'è
 NIGHT_VOLUME = env("NIGHT_VOLUME", None, int)        # volume di notte, 0-100 (vuoto: non cambia)
 SENDSPIN = flag("SENDSPIN", True)                    # musica via Sendspin (abbassa per voce, annunci e timer) se l'Echo lo ha
 SENDSPIN_SERVER_PORT = env("SENDSPIN_SERVER_PORT", 8927, int)

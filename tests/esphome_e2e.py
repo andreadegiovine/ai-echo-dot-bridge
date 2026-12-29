@@ -1259,6 +1259,37 @@ async def phase_p():
         shutil.rmtree(s.dir, ignore_errors=True)
 
 
+async def phase_q():
+    print("== Q. il modello italiano di \"Alexa\": scaricato sull'Echo, lo attiva il bridge")
+    s = Setup(17007, 18208, False); saved = os.path.join(s.echo_state, "wake_word")
+    blog, elog = (lambda: read(s.bridge_log)), (lambda: read(s.echo_log))
+    async def bridge(want, **env):
+        s.stop("bridge"); open(s.bridge_log, "w").close(); s.start_bridge(FOLLOWUP="0", SENDSPIN="0", **env)
+        return await wait_for(lambda: want in blog(), 25)
+    try:
+        s.start_fakes(); s.start_echo(); await asyncio.sleep(1.5)
+        check(await bridge("wake word: Alexa, modello alexa (en)") and not os.path.exists(saved), "solo quello del firmware: resta com'è")
+        s.stop("echo")
+        for name in ("alexa-de-DE", "alexa-it-IT", "computer-it-IT"):
+            d = os.path.join(s.echo_state, "models", name); os.makedirs(d); open(os.path.join(d, "pryon.manifest"), "w").close()
+        s.start_echo()
+        check(await wait_for(lambda: "modello alexa-it-IT (it), prima alexa" in blog(), 40), "scaricato l'italiano: attivato al collegamento")
+        check(await wait_for(lambda: read(saved).split() == ["alexa-it-IT"], 5), "e l'Echo se lo ricorda")
+        check(await bridge("modello alexa-it-IT (it)") and "prima" not in blog(), "riavvio del bridge: già attivo, non cambia niente")
+        n = blog().count("fine risposta"); s.wake()
+        check(await wait_for(lambda: blog().count("fine risposta") > n, 25), "\"Alexa\": risponde come prima")
+        check(await bridge("modello computer-it-IT (it), prima alexa-it-IT", WAKE_WORD="Computer"), "WAKE_WORD=Computer: un'altra parola")
+        check(await bridge("WAKE_WORD=ziggy non c'è sull'Echo", WAKE_WORD="ziggy") and "alexa-it-IT" in blog() and read(saved).split() == ["computer-it-IT"],
+              "una che non c'è: lo dice, con quelle che ci sono, e non cambia")
+        check(await bridge("modello alexa (en), prima computer-it-IT", WAKE_WORD="alexa"), "WAKE_WORD=alexa: quello del firmware")
+        check("Traceback" not in blog(), "nessun errore nel log")
+    finally:
+        s.close()
+        if FAILED:
+            print("--- bridge ---\n" + blog()[-2500:] + "\n--- echo ---\n" + elog()[-3000:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
 async def main():
     if os.environ.get("ONLY"):
         await globals()["phase_" + os.environ["ONLY"]]()
@@ -1283,6 +1314,7 @@ async def main():
     await phase_n()
     await phase_o()
     await phase_p()
+    await phase_q()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 
