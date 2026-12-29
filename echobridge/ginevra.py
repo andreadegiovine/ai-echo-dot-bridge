@@ -31,12 +31,14 @@ MODELS = {"backbone-ptq.gguf": "66fceb6d73a8c30bde80249e4112bb308380ab7f3384fa11
 RATE = 44100
 START_S, ANSWER_S = 180, 15                                       # caricamento del motore; attesa dell'audio
 RESTART_S = 5
-BLOCK_S = 1.0                                                     # l'audio arriva a blocchi: 0,03 0,17 0,43 0,97 s, poi uno al secondo
+FRAMES = 5                                                        # blocchi d'audio da 1/3 di secondo: con quelli di base (15) comincia dopo
+BLOCK_S = FRAMES / 15
 PAD_S = 0.4                                                       # silenzio al massimo, per non aspettare il blocco dopo
 TAIL_S = 0.25                                                     # pausa dopo ogni frase
 CHARS_S = 14                                                      # caratteri letti in un secondo
 QUIET = 0.004
-SEED = 7                                                          # la stessa frase esce sempre uguale
+SEED, SHORT_SEED = 7, 5                                           # la stessa frase esce sempre uguale; su quelle brevi 5 sbaglia meno
+PAUSE_S = 0.2
 STYLE = "age=-1 intonation=1 chatty=1.5 calm=1.5"
 # I cursori di https://zyphra.com/zonos3-mini/localplayground: nome -> (direzione nel motore, minimo, massimo)
 SLIDERS = {
@@ -111,6 +113,32 @@ def supported() -> bool:
     return {"avx2", "fma", "f16c", "bmi2"} <= flags
 
 
+def short(text: str) -> bool:
+    """Fino a tre parole senza pause: il modello, abituato alle frasi, spesso ci aggiunge suoni inventati."""
+    return len(text.split()) <= 3 and not re.search(r"[^\w\s'’-]\s*\w", text)
+
+
+class Cut:
+    """Chiude una frase breve alla prima pausa: quello che segue è inventato."""
+
+    def __init__(self, text):
+        self.least = 0.6 * len(text) / CHARS_S                    # prima è una pausa fra due parole
+        self.rest, self.said, self.quiet, self.done = np.zeros(0, "<f4"), 0.0, 0.0, False
+
+    def __call__(self, x):
+        """x dall'inizio della voce in poi -> la parte da dire."""
+        x, n = np.concatenate([self.rest, x]), RATE // 50
+        whole = len(x) // n
+        self.rest = x[whole * n:]
+        for i, level in enumerate(np.sqrt((x[:whole * n].reshape(-1, n) ** 2).mean(1))):
+            self.said += 0.02
+            self.quiet = 0.0 if level > 0.006 else self.quiet + 0.02
+            if self.quiet >= PAUSE_S and self.said - self.quiet >= self.least:
+                self.done = True
+                return x[:(i + 1) * n]
+        return x[:whole * n]
+
+
 class Ginevra:
     def __init__(self, data_dir: str, threads: int, speed: float = 1.0, style: str = STYLE):
         self.data_dir, self.threads = data_dir, threads
@@ -119,7 +147,7 @@ class Ginevra:
             self.port = s.getsockname()[1]
         self.controls = controls(style, speed)
         self.up = asyncio.Event()                                 # il motore risponde
-        self.cost = 0.9                                           # secondi di calcolo per ogni secondo di voce
+        self.cost, self.weight = 0.9, 1                           # secondi di calcolo per ogni secondo di voce; quanto conta l'ultima misura
         self.proc = self._keeper = None
         self.http = httpx.AsyncClient(base_url=f"http://127.0.0.1:{self.port}", timeout=httpx.Timeout(ANSWER_S, connect=2), trust_env=False)
 
@@ -138,18 +166,19 @@ class Ginevra:
         await self._measure()
 
     async def _measure(self):
-        async for _ in self.stream("Pronto."):                    # la prima è più lenta
-            pass
-        began, first = time.monotonic(), None
-        async for _ in self.stream("Va bene, ho spento le luci del salotto e della cucina."):
-            first = first or time.monotonic() - began
+        for _ in range(2):                                        # la prima è più lenta
+            began, first = time.monotonic(), None
+            async for _ in self.stream("Va bene, ho spento le luci del salotto e della cucina."):
+                first = first or time.monotonic() - began
+        self.weight = 0.3
         log.info("ginevra: comincia a parlare dopo %.1f s, %.2f s di calcolo per ogni secondo di voce%s", first or 0, self.cost,
                  "" if self.cost < 1 else ": questo processore è lento, le risposte lunghe partiranno più tardi")
 
     async def _keep(self):
         """Tiene acceso il motore: se si ferma lo riavvia."""
         binary, model = self.cmd
-        env = {"PATH": os.environ.get("PATH", ""), "ZAC_THREADS": str(self.threads), "OMP_NUM_THREADS": str(self.threads)}
+        env = {"PATH": os.environ.get("PATH", ""), "ZAC_THREADS": str(self.threads), "OMP_NUM_THREADS": str(self.threads),
+               "ZONOS3_PREFIX_STREAM_CHUNK_FRAMES": str(FRAMES)}
         while True:
             last = b""
             try:
@@ -191,8 +220,9 @@ class Ginevra:
         if not self.up.is_set():
             raise RuntimeError("il motore non è pronto")
         guess = len(text) / CHARS_S + 0.5
-        lead = BLOCK_S * self.cost + 0.08 + max(0.0, guess * (1 - 1 / self.cost))             # audio pronto prima di cominciare
-        body = {"text": text, "language": "it", "stream": True, "seed": SEED, "speaker_embedding_base64": self.voice,
+        cut = Cut(text) if short(text) else None
+        lead = BLOCK_S * self.cost + 0.1 + max(0.0, guess * (1 - 1 / self.cost))             # audio pronto prima di cominciare
+        body = {"text": text, "language": "it", "stream": True, "seed": SHORT_SEED if cut else SEED, "speaker_embedding_base64": self.voice,
                 "speaker_mode": "embedding", "max_tokens": int(15 * (guess * 2.5 + 4)),       # 15 al secondo: se si perde, si ferma
                 "headroom_db": 3}
         if self.controls:
@@ -214,15 +244,19 @@ class Ginevra:
                         if not len(loud):
                             continue
                         spoken, x = True, x[max(0, loud[0] - RATE // 50):]
+                    if cut:
+                        x = cut(x)
                     pcm = (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes()
                     if going:
                         yield pcm
-                        continue
-                    held += pcm
-                    missing = lead - len(held) / 2 / RATE
-                    if missing <= PAD_S:
-                        going = True
-                        yield bytes(int(max(0.0, missing) * RATE) * 2) + held
+                    else:
+                        held += pcm
+                        missing = lead - len(held) / 2 / RATE
+                        if missing <= PAD_S and not (cut and cut.done):
+                            going = True
+                            yield bytes(int(max(0.0, missing) * RATE) * 2) + held
+                    if cut and cut.done:
+                        break
         except httpx.HTTPError as e:
             if self.proc and self.proc.returncode is None and isinstance(e, httpx.TimeoutException):
                 self.up.clear()
@@ -231,7 +265,7 @@ class Ginevra:
         if not spoken:
             raise RuntimeError("nessun audio")
         if mark and total - mark[1] > 0.9:
-            self.cost += 0.3 * ((time.monotonic() - mark[0]) / (total - mark[1]) - self.cost)
+            self.cost += self.weight * ((time.monotonic() - mark[0]) / (total - mark[1]) - self.cost)
         if not going:
             yield held
         yield bytes(int(TAIL_S * RATE) * 2)

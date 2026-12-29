@@ -38,6 +38,9 @@ class H(http.server.BaseHTTPRequestHandler):
         try:
             self.wfile.write(np.zeros(13230, "<f4").tobytes()[:-1]); self.wfile.flush()   # silenzio, e un campione spezzato
             self.wfile.write(b"\\0")
+            if text == "Fatto.":                                  # poi una pausa e suoni inventati
+                self.wfile.write(tone[:26460].tobytes()); self.wfile.flush(); time.sleep(.1)
+                self.wfile.write(np.zeros(13230, "<f4").tobytes()); self.wfile.flush()
             for i in range(20 if "lungo" in text else 8):
                 time.sleep(.25 * slow); self.wfile.write(tone[:11025].tobytes()); self.wfile.flush()
                 if "crolla" in text and i == 5: os._exit(4)
@@ -84,6 +87,13 @@ async def main():
     y = np.frombuffer(tts_server.double(x.tobytes()), "<i2")
     check("da 22050 a 44100 Hz", len(y) == 2 * len(x) and abs(y[200:-200:2].astype(int) - x[100:-100]).max() < 60)
 
+    check("frasi brevi", [ginevra.short(t) for t in ("Fatto.", "Volume al trenta.", "Va bene, buonanotte.", "Sì. No.", "Ho spento le luci.", "L'ho fatto!")]
+          == [True, True, False, False, False, True])
+    cut, tone, gap = ginevra.Cut("Tapparelle abbassate."), np.full(26460, .1, "<f4"), np.zeros(13230, "<f4")
+    x = np.concatenate([tone, gap, tone, gap, tone])             # la prima pausa è fra le due parole
+    n = sum(len(cut(x[i:i + 5000])) for i in range(0, len(x), 5000) if not cut.done) / 44100
+    check("taglia alla pausa dopo l'ultima parola", cut.done and 1.65 < n < 1.75, f"{n:.2f} s")
+
     with tempfile.TemporaryDirectory() as d:
         real, logfile = sys.argv[1:], os.path.join(d, "log")
         binary, model = real or (os.path.join(d, "motore"), d)
@@ -120,6 +130,23 @@ async def main():
                 body = [json.loads(line) for line in f if line[0] == "{"][-2]
             check("numeri in parole, voce e cursori", body["text"] == "Alle sette e venti piove." and body["controls"] == ginevra.controls(ginevra.STYLE)
                   and body["speaker_embedding_base64"] == "dm9jZQ==", body["text"])
+            pcm, *_ = await say(10298, "Fatto.")
+            await asyncio.sleep(0.6)
+            with open(logfile) as f:
+                lines = f.read().splitlines()
+            check("frase breve: niente suoni inventati", 0.8 < len(pcm) / 88200 < 1.6 and lines[-1] == "interrotto", f"{len(pcm) / 88200:.2f} s")
+            again, first, _, rate = await say(10298, "Fatto.")
+            with open(logfile) as f:
+                check("ripetuta: subito e uguale, senza il motore", again == pcm and rate == 44100 and first < 0.1
+                      and len(f.read().splitlines()) == len(lines), f"dopo {first * 1000:.0f} ms")
+            kept = synth.phrases
+            kept.FILES = 3
+            for i in range(5):
+                kept.put(f"frase {i}", b"xx")
+                await asyncio.sleep(0.02)
+            check("tiene le ultime", len(os.listdir(kept.folder)) == 3 and kept.get("frase 4") == b"xx" and kept.get("frase 0") is None)
+            kept.put("x" * 200, b"xx")
+            check("non quelle lunghe", kept.get("x" * 200) is None)
             synth.engine.cost = 1.6
             pcm, first, hole, rate = await say(10298, "lento " + "e ancora " * 2)
             check("processore lento: parte dopo ma senza buchi", hole < 0.05, f"comincia dopo {first:.2f} s, buco {hole:.2f}")
@@ -128,6 +155,7 @@ async def main():
             await asyncio.sleep(1.5)
             with open(logfile) as f:
                 check("\"stop\": il motore smette", f.read().splitlines()[-1] == "interrotto")
+            check("quella fermata non è conservata", kept.get(tts_server.spoken("lungo, poi stop")) is None)
             for text in ("rotto", "muori"):
                 pcm, first, _, rate = await say(10298, text)
                 check(f"{text}: parla serena", rate == 44100 and len(pcm) == 44100 * 2, f"dopo {first:.2f} s")

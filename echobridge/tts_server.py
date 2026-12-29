@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import functools
 import hashlib
+import json
 import logging
 import os
 import re
@@ -155,6 +156,38 @@ def double(pcm: bytes) -> bytes:
     return np.clip(y, -32768, 32767).astype("<i2").tobytes()
 
 
+class Phrases:
+    """Le frasi brevi già dette, su disco: "Fatto." o "Ho acceso la luce del salotto." la seconda volta partono subito."""
+    CHARS, FILES = 80, 300                                       # circa 60 MB: poi toglie quelle non usate da più tempo
+
+    def __init__(self, folder, key):
+        self.folder, self.key = folder, key
+
+    def _path(self, text):
+        return os.path.join(self.folder, hashlib.sha256(f"{self.key}|{text}".encode()).hexdigest()[:24] + ".pcm")
+
+    def get(self, text):
+        path = self._path(text)
+        with contextlib.suppress(OSError), open(path, "rb") as f:
+            os.utime(path)
+            return f.read()
+
+    def put(self, text, pcm):
+        if len(text) > self.CHARS:
+            return
+        try:
+            os.makedirs(self.folder, mode=0o700, exist_ok=True)
+            path = self._path(text)
+            with open(path + ".tmp", "wb") as f:
+                f.write(pcm)
+            os.replace(path + ".tmp", path)
+            files = sorted(os.scandir(self.folder), key=lambda f: f.stat().st_mtime)
+            for f in files[:-self.FILES]:
+                os.remove(f.path)
+        except OSError as e:
+            log.warning("frase non conservata: %s", e)
+
+
 class Ginevra:
     """Ginevra, e Serena quando il suo motore non risponde: l'Echo non deve restare muto."""
     voice = "ginevra"
@@ -163,6 +196,8 @@ class Ginevra:
         self.engine = ginevra.Ginevra(data_dir, threads, speed, style)
         self.spare = functools.partial(Synth, "serena", data_dir, threads, speed)
         self.serena, self.lock = None, asyncio.Lock()
+        self.phrases = Phrases(os.path.join(data_dir, "ginevra-frasi"),
+                               json.dumps([ginevra.ENGINE, ginevra.SEED, ginevra.SHORT_SEED, self.engine.controls]))
 
     async def start(self):
         try:
@@ -171,13 +206,19 @@ class Ginevra:
             log.error("ginevra non disponibile, uso serena: %s", e)
 
     async def stream(self, text):
+        words = spoken(text)
+        if have := self.phrases.get(words):
+            yield ginevra.RATE, have
+            return
         async with self.lock:                                    # una frase alla volta: usa già tutti i core
-            begun = False
+            begun, whole = False, []
             try:
-                async with contextlib.aclosing(self.engine.stream(spoken(text))) as parts:
+                async with contextlib.aclosing(self.engine.stream(words)) as parts:
                     async for pcm in parts:
                         begun = True
+                        whole.append(pcm)
                         yield ginevra.RATE, pcm
+                self.phrases.put(words, b"".join(whole))         # solo quelle finite: non dopo "stop" o un errore
                 return
             except RuntimeError as e:
                 log.error("ginevra: %s%s", e, "" if begun else "; questa frase la dice serena")
