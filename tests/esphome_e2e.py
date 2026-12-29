@@ -1194,6 +1194,71 @@ async def phase_o():
         shutil.rmtree(s.dir, ignore_errors=True)
 
 
+async def phase_p():
+    print("== P. un timer suona sopra la musica: si abbassa subito, e risale quando smette")
+    src = MuteSource(18328); s = Setup(17005, 18206, False); music = os.path.join(s.dir, "music.raw")
+    blog, elog = (lambda: read(s.bridge_log)), (lambda: read(s.echo_log))
+    post = lambda path, body=None: asyncio.to_thread(http_json, s.http_port, path, body)
+    msize = lambda: os.path.getsize(music) if os.path.exists(music) else 0
+    def level(start, secs=1.0):                          # RMS della musica scritta dall'Echo per secs secondi da start
+        d = np.fromfile(music, dtype="<i2", offset=start // 4 * 4, count=int(96000 * secs)).astype(float)
+        return float(np.sqrt((d ** 2).mean())) if len(d) else 0.0
+    def smooth(start):                                   # livello ogni 9 ms (3 periodi): un buco da 5 ms o uno scalino lo cambia di colpo
+        x = np.fromfile(music, dtype="<i2", offset=start // 4 * 4).astype(float)[::2]
+        lv = np.sqrt((x[:len(x) // 436 * 436].reshape(-1, 436) ** 2).mean(axis=1))
+        step = np.maximum(lv[1:], lv[:-1]) / np.maximum(np.minimum(lv[1:], lv[:-1]), 1)
+        return round(float(step.max()), 2)
+    async def now(secs=1.0):
+        m = msize(); await asyncio.sleep(secs + 0.3)
+        return level(m, secs)
+    async def ringing():
+        es = await post("/api/echos?entities=1")
+        return next((e.get("state") or {}).get("state") for e in es[0]["entities"] if e["id"] == "timer_ringing")
+    async def rings():
+        n = elog().count("rings")
+        await post("/api/timers", {"seconds": 1, "name": "uova"})
+        return await wait_for(lambda: elog().count("rings") > n, 6)
+    try:
+        s.start_fakes()
+        s.start_echo(extra=("-z", "17006"), env={"HASSMIC_MUSIC": music, "HASSMIC_OUTPUT_LATENCY_MS": "0"})
+        await asyncio.sleep(1.5); s.start_bridge(FOLLOWUP="0", SENDSPIN_ECHO_PORT="17006", SENDSPIN_SERVER_PORT="18929")
+        check(await wait_for(lambda: "lettore Sendspin abbinato" in blog(), 25), "collegato")
+        await post("/api/music", {"url": src.url + "breve/song.webm", "title": "Canzone"})
+        await wait_for(lambda: msize() > 96000, 15); await asyncio.sleep(2); full = await now()
+
+        m0 = msize(); check(await rings(), "il timer suona"); await asyncio.sleep(0.7); low = await now()
+        check(0.05 * full < low < 0.3 * full, f"la musica si abbassa ma non sparisce: livello {low:.0f} contro {full:.0f}")
+        check(await ringing() is True and (await post("/api/music"))["state"] == "playing", "il timer suona ancora, la musica continua")
+        check((j := smooth(m0)) < 1.6, f"senza buchi né scalini: {j}")
+        check("earcon: cut" not in elog(), "e la suoneria non viene tagliata")
+        r = await post("/api/announce", {"text": "La lavatrice ha finito."})
+        check(r.get("played") is True, f"un annuncio passa lo stesso: {r}")
+        await asyncio.sleep(1.5); low = await now()
+        check(await ringing() is True and low < 0.3 * full, f"dopo l'annuncio il timer suona e la musica è di nuovo bassa: {low:.0f}")
+        n = blog().count("fine risposta"); s.wake()
+        check(await wait_for(lambda: blog().count("fine risposta") > n, 25), "\"Alexa\" mentre suona: risponde")
+        await asyncio.sleep(1.5); low = await now()
+        check(await ringing() is True and low < 0.3 * full, f"poi il timer riprende e la musica resta bassa: {low:.0f}")
+        s.wake(); await asyncio.sleep(0.5); s.procs["echo"].send_signal(signal.SIGHUP)                        # "Alexa, stop"
+        check(await wait_for(lambda: "alarm: off" in elog(), 5), "\"Alexa, stop\": il timer smette")
+        await asyncio.sleep(1.5); up = await now()
+        check(up > 0.9 * full and (await post("/api/music"))["state"] == "playing", f"la musica continua e torna com'era: {up:.0f}")
+        check(await rings(), "un altro timer"); await asyncio.sleep(1.5); m0 = msize()
+        n = elog().count("alarm: off"); await mcp_call(s.http_port, "set_entity", {"entity": "stop_ringing"})
+        check(await wait_for(lambda: elog().count("alarm: off") > n, 5), "fermato con \"Stop ringing\""); await asyncio.sleep(1.5); up = await now()
+        check(up > 0.9 * full and (await post("/api/music"))["state"] == "playing", f"e la musica risale: {up:.0f}")
+        check((j := smooth(m0)) < 1.6, f"senza buchi né scalini: {j}")
+
+        await post("/api/music", {"url": src.url + "breve/short.mp3", "title": "Breve"}); await asyncio.sleep(1)
+        check(await rings() and await wait_for(lambda: "brano finito: Breve" in blog(), 8), "un brano che finisce mentre suona")
+        check("Traceback" not in blog() and "errore in sottofondo" not in blog(), "nessun errore nel log")
+    finally:
+        s.close(); src.close()
+        if FAILED:
+            print("--- bridge ---\n" + blog()[-3500:] + "\n--- echo ---\n" + elog()[-3500:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
 async def main():
     if os.environ.get("ONLY"):
         await globals()["phase_" + os.environ["ONLY"]]()
@@ -1217,6 +1282,7 @@ async def main():
     await phase_m()
     await phase_n()
     await phase_o()
+    await phase_p()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 

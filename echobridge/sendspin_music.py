@@ -4,6 +4,7 @@ riferimento che usa Music Assistant).
 Così la musica non passa dal media player ma dal lettore Sendspin di hassmic, e l'Echo si comporta come Alexa:
   - quando dici "Alexa" o arriva un annuncio abbassa la musica (Music ducking, 16 dB di default) e poi la rialza,
     senza interromperla; le risposte e gli annunci si sentono sopra la musica
+  - mentre suona un timer o una sveglia la abbassa invece il bridge (Fader): l'Echo non lo fa
   - "Alexa, stop" la mette in pausa, il tasto azione la mette in pausa e la riprende
   - con più Echo che hanno sentito "Alexa", la abbassano tutti
   - un Echo con lo schermo mostra titolo, artista, album, copertina e la barra del tempo, che si può trascinare
@@ -12,6 +13,7 @@ Assistant: nessun passaggio a mano.
 """
 import asyncio
 import base64
+import collections
 import logging
 import os
 import socket
@@ -20,6 +22,7 @@ import time
 from dataclasses import replace
 
 import aiohttp
+import numpy as np
 from aiosendspin.models.types import AudioCodec, MediaCommand, PairMethod
 from aiosendspin.noise import FileServerPairingStore, Identity, decode_psk_token
 from aiosendspin.noise.pairing import PairingAttempt
@@ -43,6 +46,7 @@ REFILL_S = (5, 10, 20)                         # quanta, la prima volta, la seco
 LAG_S, SLOW_LINK_S = 1.5, 2                    # audio che l'Echo non ha ancora ricevuto, e per quanto: il Wi-Fi non regge
 OFFLINE_S = 10                                 # Echo sparito mentre suona: oltre, in pausa dov'era
 KEEP_S = 10                                    # a brano finito lo schermo aspetta il prossimo, poi si svuota
+RING_GAIN = 10 ** (-16 / 20)                   # musica mentre suona un timer: come "Music ducking" dell'Echo
 
 
 class Offline(Exception):
@@ -56,6 +60,26 @@ def short_queue(addr):
     if sys.platform == "linux":
         s.setsockopt(socket.IPPROTO_TCP, 25, 16384)               # TCP_NOTSENT_LOWAT: in Python non ha un nome
     return s
+
+
+class Fader:
+    """Il volume della musica nel tempo: cambia gradualmente, a partire da un istante dell'orologio del server."""
+    WAIT_US, RAMP_US = 500_000, 200_000            # l'Echo suona ancora fino a 300 ms di quello che aveva già
+
+    def __init__(self, gain=1.0):
+        self.old = self.gain = gain
+        self.at = 0
+
+    def turn(self, gain, now_us):
+        self.old, self.gain, self.at = self.gain, gain, now_us + self.WAIT_US
+
+    def apply(self, pcm, start_us):
+        if self.gain == 1.0 and start_us >= self.at + self.RAMP_US:
+            return pcm
+        x = np.frombuffer(pcm, dtype="<i2").reshape(-1, CH)
+        t = start_us - self.at + np.arange(len(x)) * (1e6 / RATE)
+        g = np.interp(t, (0, self.RAMP_US), (self.old, self.gain))
+        return np.rint(x * g[:, None]).astype("<i2").tobytes()
 
 
 class SendspinHub:
@@ -105,6 +129,7 @@ class SendspinMusic:
         self._slow_links = 0                                      # brani in cui il Wi-Fi non ha retto il FLAC
         self._sent_s = 0.0
         self._group = None
+        self._ringing = False                                     # suona un timer o una sveglia
 
     # ------------------------------------------------------------ abbinamento
 
@@ -140,7 +165,7 @@ class SendspinMusic:
             self.session, self.state, self.paused_by, old.session = old.session, "paused", old.paused_by, None
             self._watch(self._client().group)                     # sullo schermo torna in pausa, e si riprende da lì
             self._show()
-        log.info("%s: lettore Sendspin %s: la musica si abbassa da sola per voce e annunci",
+        log.info("%s: lettore Sendspin %s: la musica si abbassa per voce, annunci e timer",
                  self.echo.name, "abbinato" if not paired else "collegato")
 
     def _client(self):
@@ -180,6 +205,12 @@ class SendspinMusic:
         s = self.session
         return {"state": self.state, **({"paused_by": self.paused_by} if self.state == "paused" else {}), "title": s["title"], "url": s["url"],
                 **track_info(s), "position": round(self._position()), "live": s["live"], "backend": "sendspin"}
+
+    def ringing(self, on):
+        """L'Echo ha cominciato, o finito, di far suonare un timer: il flusso in corso se ne accorge da solo."""
+        if on != self._ringing and self.state == "playing":
+            log.info("%s: %s", self.echo.name, "suona un timer: musica abbassata" if on else "timer finito di suonare: musica al volume di prima")
+        self._ringing = on
 
     def _position(self):
         if self.state != "playing":
@@ -369,17 +400,40 @@ class SendspinMusic:
         source = audio.Source(proc, label, RATE * CH * 2)
         ahead = audio.ReadAhead(source, READ_AHEAD_S)
 
+        fader = Fader(RING_GAIN if self._ringing else 1.0)
+        sent = collections.deque()                                # (quando si sente, audio a volume pieno), se non è già passato
+
         def left():
             return (ends_us - self.server.clock.now_us()) / 1e6
+
+        async def follow():
+            """Se un timer ha cominciato o smesso di suonare cambia volume subito: l'Echo ha già qualche secondo di audio, che
+            va buttato e rimandato con gli stessi istanti."""
+            gain, now = RING_GAIN if self._ringing else 1.0, self.server.clock.now_us()
+            if gain == fader.gain:
+                return
+            fader.turn(gain, now)
+            stream.clear()
+            for at, pcm in list(sent):
+                skip = max(0, (now + 30_000 - at) * RATE // 1_000_000) * CH * 2     # già sentito, o quasi
+                if skip < len(pcm):
+                    at += skip // (CH * 2) * 1_000_000 // RATE
+                    stream.prepare_audio(fader.apply(pcm[skip:], at), FMT)
+                    await stream.commit_audio(play_start_us=at)
         try:
             opus = self._slow_links > 1 and self._codec(client, AudioCodec.OPUS)     # una volta può essere un caso
             if not opus:
                 self._codec(client, None)
             stream = group.start_stream()
             while (proc.returncode or 0) in range(255):           # fermato dal sistema: si salva subito dov'era, senza finire la scorta
+                await follow()
+                spare = max(0.0, left() - DRY_S)
                 try:
-                    data = await ahead.take(CHUNK, refill, None if resync else max(0.0, left() - DRY_S))
-                except asyncio.TimeoutError:                      # l'audio sta per finire: meglio una pausa che gli scatti
+                    data = await ahead.take(CHUNK, refill, None if resync else min(spare, 0.2))
+                except asyncio.TimeoutError:
+                    if spare > 0.2:                               # c'è tempo: intanto il volume può cambiare
+                        continue
+                    # l'audio sta per finire: meglio una pausa che gli scatti
                     resync, wait_s = True, REFILL_S[min(dry, len(REFILL_S) - 1)]
                     refill, dry = wait_s * RATE * CH * 2, dry + 1
                     log.warning("%s: la sorgente manda l'audio troppo piano (%.1f volte la velocità di ascolto): aspetto %d s di scorta",
@@ -392,8 +446,11 @@ class SendspinMusic:
                 refill, n = 0, len(data) // 4 * 4
                 if not n:
                     break
-                stream.prepare_audio(data[:n], FMT)
+                stream.prepare_audio(fader.apply(data[:n], max(ends_us, self.server.clock.now_us())), FMT)
                 heard_us = await stream.commit_audio()
+                sent.append((heard_us, data[:n]))
+                while sent[0][0] + 1_000_000 < self.server.clock.now_us():
+                    sent.popleft()
                 ends_us = heard_us + n * 1_000_000 // (RATE * CH * 2)
                 if resync:                                        # la posizione vale da quando si sente
                     resync = False
@@ -424,7 +481,10 @@ class SendspinMusic:
             if proc.returncode == 0 and source.gave_up() and not at_end:
                 error = await source.error() or "la sorgente non manda più audio"
             elif proc.returncode == 0 and self._sent_s > 0:
-                await asyncio.sleep(max(0.0, left()) + 0.3)       # quello che è ancora in viaggio
+                while left() > 0:                                 # quello che è ancora in viaggio
+                    await follow()
+                    await asyncio.sleep(min(max(0.0, left()), 0.2))
+                await asyncio.sleep(0.3)
                 finished = True
             elif proc.returncode == 0 and s["position"] > 0 and not s["live"]:
                 finished = True                                   # spostato oltre l'ultimo pezzo di audio

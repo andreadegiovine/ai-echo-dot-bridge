@@ -240,6 +240,8 @@ class EsphomeEcho:
         ent = self.entities.get(st.key)
         if isinstance(st, api.MediaPlayerEntityState):
             self.url_music.on_media_state(st.state)
+        if ent is not None and ent.object_id == "timer_ringing" and self.ss_music is not None:
+            self.ss_music.ringing(bool(st.state))
         if isinstance(st, api.model.Event) and ent is not None:
             log.info("%s: evento %s: %s", self.name, ent.object_id, st.event_type)
             self.hub.webhook({"echo": self.name, "type": "event", "entity": ent.object_id, "event": st.event_type})

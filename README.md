@@ -437,7 +437,7 @@ INFO Echo Dot 3 5695c4: fine risposta (1 frasi)
 | **Modalità notte** | "non disturbare" e volume più basso in una fascia oraria |
 | **Tutti gli Echo** | annunci, timer, sveglie, promemoria e notifiche con `echo: "all"` |
 | **Annunci** | `announce` (MCP) o `POST /api/announce`; con `listen=true` l'Echo poi ascolta la risposta |
-| **Musica** | da un URL, anche YouTube, nel lettore Sendspin dell'Echo: come Alexa si abbassa per voce e annunci, senza fermarsi; timer per spegnerla ([D2](#d2-musica-dal-tool-sullecho)) |
+| **Musica** | da un URL, anche YouTube, nel lettore Sendspin dell'Echo: come Alexa si abbassa per voce, annunci, timer e sveglie, senza fermarsi; timer per spegnerla ([D2](#d2-musica-dal-tool-sullecho)) |
 | **Più Echo: risponde solo il più vicino** | gli Echo si scambiano la chiave della loro rete attraverso il bridge, come attraverso Home Assistant |
 | **Drop In** tra Echo | `run_action` con `drop_in`; la chiamata va da Echo a Echo |
 | **Impostazioni e sensori** | `echo_status` e `set_entity`: non disturbare, suoni, luce dell'anello, equalizzatore, aggiornamenti. La wake word si sceglie nella pagina impostazioni dell'Echo |
@@ -497,7 +497,7 @@ risposte ed esempi in Python sono in **[REQUESTS.md](REQUESTS.md)**. Qui sotto q
 | una sveglia a un orario, anche ricorrente | [`/api/alarms`](REQUESTS.md#sveglie) | suoneria all'ora stabilita, anche con "non disturbare" |
 | ricordare qualcosa a un orario | [`/api/reminders`](REQUESTS.md#promemoria) | "Promemoria: …" all'ora stabilita, dopo "non disturbare" se è attivo |
 | lasciare un messaggio non urgente | [`/api/notify`](REQUESTS.md#notifiche) | anello giallo finché l'agente non le legge ("Alexa, che notifiche ho?") |
-| suonare musica (anche da YouTube) | [`/api/music`](REQUESTS.md#musica) | musica che si abbassa per voce e annunci, come Alexa |
+| suonare musica (anche da YouTube) | [`/api/music`](REQUESTS.md#musica) | musica che si abbassa per voce, annunci, timer e sveglie, come Alexa |
 | dirlo a tutta la casa | qualsiasi richiesta con `"echo": "all"` | su ogni Echo collegato |
 
 ### D1. Avvisi a fine lavoro
@@ -529,6 +529,8 @@ Perché passare dal bridge e non dare l'URL all'Echo direttamente:
   quando dici "Alexa" o arriva un annuncio l'Echo abbassa la musica da solo (16 dB, "Music ducking" nella sua pagina
   impostazioni), ti sente, risponde sopra la musica e poi la riporta al volume di prima. L'abbinamento lo fa il bridge
   da solo, con il token che l'Echo gli dà sul collegamento cifrato: nel log `lettore Sendspin abbinato`.
+- **Anche mentre suona un timer o una sveglia la musica si abbassa** (sempre 16 dB) e torna al volume di prima appena
+  smette. Qui l'Echo non lo fa da solo: ci pensa il bridge, nel log `suona un timer: musica abbassata`.
 - **Ripiego senza Sendspin** (`SENDSPIN=0`, o un Echo con Sendspin spento): la musica passa dal media player, che
   suona un URL alla volta. Lì il bridge non può abbassarla: la mette in pausa quando parli o c'è un annuncio e la
   riprende dal punto in cui era.

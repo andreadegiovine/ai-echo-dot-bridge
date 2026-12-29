@@ -96,7 +96,7 @@ NIGHT_START = env("NIGHT_START", "")                 # modalità notte, es. 23:0
 NIGHT_END = env("NIGHT_END", "")                     # es. 07:00
 NIGHT_DND = flag("NIGHT_DND", True)                  # di notte "non disturbare" (annunci e promemoria aspettano)
 NIGHT_VOLUME = env("NIGHT_VOLUME", None, int)        # volume di notte, 0-100 (vuoto: non cambia)
-SENDSPIN = flag("SENDSPIN", True)                    # musica via Sendspin (abbassa per voce e annunci) se l'Echo lo ha
+SENDSPIN = flag("SENDSPIN", True)                    # musica via Sendspin (abbassa per voce, annunci e timer) se l'Echo lo ha
 SENDSPIN_SERVER_PORT = env("SENDSPIN_SERVER_PORT", 8927, int)
 SENDSPIN_ECHO_PORT = env("SENDSPIN_ECHO_PORT", 28928, int)
 
