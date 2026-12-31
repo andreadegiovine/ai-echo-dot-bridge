@@ -4,7 +4,7 @@
 # Variabili opzionali: STT (cohere, parakeet, turbo, qwen, oppure un modello faster-whisper; resta salvata in echo-bridge.env come STT_MODEL),
 # STT2: secondo motore insieme al primo (stessi valori, diverso da STT; off lo toglie; resta salvato come STT2_MODEL),
 # THREADS (default nproc; resta salvata),
-# VOICE: serena, ginevra, kokoro-sara, supertonic-f1 … supertonic-f5, dii, oppure una voce Piper (default it_IT-paola-medium); VOICE_SPEED (es. 1.1).
+# VOICE: serena, ginevra, giulia (quella dell'Alexa originale), kokoro-sara, supertonic-f1 … supertonic-f5, dii, oppure una voce Piper (default it_IT-paola-medium); VOICE_SPEED (es. 1.1).
 # VOICE e VOICE_SPEED restano salvate in echo-bridge.env (TTS_VOICE, TTS_SPEED) per gli aggiornamenti.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -27,7 +27,7 @@ stt_cmd() {   # stt_cmd <motore>: modulo e parametri
 }
 VOICE=${VOICE:-$(saved TTS_VOICE)}; VOICE=${VOICE:-it_IT-paola-medium}
 VOICE_SPEED=${VOICE_SPEED:-$(saved TTS_SPEED)}; VOICE_SPEED=${VOICE_SPEED:-1.0}
-[[ $VOICE =~ ^(serena|ginevra|kokoro-sara|supertonic-f[1-5]|dii|[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z_]+)$ ]] || { echo "VOICE=$VOICE non esiste"; exit 1; }
+[[ $VOICE =~ ^(serena|ginevra|giulia|kokoro-sara|supertonic-f[1-5]|dii|[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z_]+)$ ]] || { echo "VOICE=$VOICE non esiste"; exit 1; }
 [[ $VOICE_SPEED =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ ! $VOICE_SPEED =~ ^0+(\.0+)?$ ]] || { echo "VOICE_SPEED: serve un numero maggiore di 0, es. 1.1"; exit 1; }
 THREADS=${THREADS:-$(saved THREADS)}; THREADS=${THREADS:-$(nproc)}
 [[ $THREADS =~ ^[1-9][0-9]*$ ]] || { echo "THREADS=$THREADS non valido"; exit 1; }
@@ -43,6 +43,7 @@ fi
 echo "==> Pacchetti di sistema"
 apt-get update
 apt-get install -y python3 python3-venv python3-dev build-essential ca-certificates curl netcat-openbsd ffmpeg
+[ $VOICE != giulia ] || apt-get install -y --no-install-recommends qemu-user       # il suo motore è per ARM
 
 echo "==> Utente di servizio"
 id echobridge >/dev/null 2>&1 || useradd --system --home-dir $APP --shell /usr/sbin/nologin echobridge
@@ -69,7 +70,7 @@ done
 sed -i 's/^LLM_TIMEOUT=120$/LLM_TIMEOUT=300/' $ENV_FILE               # il valore di prima, troppo poco per i tool lunghi
 for k in WYO_WHISPER_INITIAL_PROMPT STT_VOCABULARY VAD_RANGE_DB VOICE_ISOLATION TTS_STYLE; do grep -q "^$k=" $ENV_FILE || grep "^$k=" echo-bridge.env >> $ENV_FILE; done
 case $VOICE in
-  serena|ginevra|kokoro-sara|supertonic-f[1-5]|dii)
+  serena|ginevra|giulia|kokoro-sara|supertonic-f[1-5]|dii)
     TTS_CMD="echobridge.tts_server --voice $VOICE --speed $VOICE_SPEED --threads $THREADS --data-dir /var/lib/echo-bridge/voci" ;;
   *)
     TTS_CMD="wyoming_piper --voice $VOICE --length-scale $(awk "BEGIN{print 1/$VOICE_SPEED}") --data-dir /var/lib/echo-bridge/piper" ;;
@@ -150,7 +151,7 @@ for port in $PORTS; do
   for i in $(seq 1 240); do nc -z 127.0.0.1 $port && break; sleep 5; done
   nc -z 127.0.0.1 $port && echo "    porta $port pronta" || echo "    porta $port NON pronta: journalctl$(printf " -u %s" $SERVICES)"
 done
-[ $VOICE != ginevra ] || journalctl -u wyoming-piper --since "@$STARTED" -o cat | grep -oE "ginevra(: comincia| non disponibile).*" | tail -1 | sed 's/^/    /' || true
+[[ ! $VOICE =~ ^(ginevra|giulia)$ ]] || journalctl -u wyoming-piper --since "@$STARTED" -o cat | grep -oE "$VOICE(: comincia| non disponibile).*" | tail -1 | sed 's/^/    /' || true
 if systemctl is-active --quiet echo-bridge; then systemctl restart echo-bridge; echo "==> echo-bridge riavviato"; fi
 echo
 echo "Fatto. Ora:"

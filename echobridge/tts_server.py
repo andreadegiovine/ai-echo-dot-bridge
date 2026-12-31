@@ -1,6 +1,6 @@
-"""Voci italiane alternative (Piper "serena", ZONOS3 "ginevra", oppure sherpa-onnx) dietro lo stesso protocollo Wyoming:
+"""Voci italiane alternative (Piper "serena", ZONOS3 "ginevra", "giulia" dell'Alexa originale, oppure sherpa-onnx) dietro lo stesso protocollo Wyoming:
     python -m echobridge.tts_server --voice kokoro-sara --uri tcp://127.0.0.1:10200 --data-dir <cartella>
-Il modello viene scaricato al primo avvio (serena da Hugging Face, le altre da GitHub). La voce chiesta dal client è ignorata: vale --voice."""
+Il modello viene scaricato al primo avvio (serena da Hugging Face, giulia da Amazon, le altre da GitHub). La voce chiesta dal client è ignorata: vale --voice."""
 import argparse
 import asyncio
 import contextlib
@@ -26,7 +26,7 @@ from wyoming.info import Attribution, Describe, Info, TtsProgram, TtsVoice
 from wyoming.server import AsyncEventHandler, AsyncServer
 from wyoming.tts import Synthesize
 
-from . import ginevra
+from . import ginevra, giulia
 
 log = logging.getLogger("tts")
 URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{}.tar.bz2"
@@ -188,27 +188,25 @@ class Phrases:
             log.warning("frase non conservata: %s", e)
 
 
-class Ginevra:
-    """Ginevra, e Serena quando il suo motore non risponde: l'Echo non deve restare muto."""
-    voice = "ginevra"
+class Live:
+    """Una voce con un motore a parte, che parla mentre genera; Serena quando non risponde: l'Echo non deve restare muto."""
+    phrases = None                                               # Phrases, se conviene conservare le frasi brevi
 
-    def __init__(self, data_dir, threads, speed, style):
-        self.engine = ginevra.Ginevra(data_dir, threads, speed, style)
+    def __init__(self, voice, rate, engine, data_dir, threads, speed):
+        self.voice, self.rate, self.engine = voice, rate, engine
         self.spare = functools.partial(Synth, "serena", data_dir, threads, speed)
         self.serena, self.lock = None, asyncio.Lock()
-        self.phrases = Phrases(os.path.join(data_dir, "ginevra-frasi"),
-                               json.dumps([ginevra.ENGINE, ginevra.SEED, ginevra.SHORT_SEED, self.engine.controls]))
 
     async def start(self):
         try:
             await self.engine.start()
         except Exception as e:                                   # noqa: BLE001
-            log.error("ginevra non disponibile, uso serena: %s", e)
+            log.error("%s non disponibile, uso serena: %s", self.voice, e)
 
     async def stream(self, text):
         words = spoken(text)
-        if have := self.phrases.get(words):
-            yield ginevra.RATE, have
+        if have := self.phrases and self.phrases.get(words):
+            yield self.rate, have
             return
         async with self.lock:                                    # una frase alla volta: usa già tutti i core
             begun, whole = False, []
@@ -217,16 +215,29 @@ class Ginevra:
                     async for pcm in parts:
                         begun = True
                         whole.append(pcm)
-                        yield ginevra.RATE, pcm
-                self.phrases.put(words, b"".join(whole))         # solo quelle finite: non dopo "stop" o un errore
+                        yield self.rate, pcm
+                if self.phrases:
+                    self.phrases.put(words, b"".join(whole))     # solo quelle finite: non dopo "stop" o un errore
                 return
             except RuntimeError as e:
-                log.error("ginevra: %s%s", e, "" if begun else "; questa frase la dice serena")
+                log.error("%s: %s%s", self.voice, e, "" if begun else "; questa frase la dice serena")
                 if begun:                                        # non la ripete da capo
                     return
             self.serena = self.serena or await asyncio.to_thread(self.spare)
             async for rate, pcm in self.serena.stream(text):
-                yield 2 * rate, double(pcm)
+                yield (self.rate, double(pcm)) if self.rate == 2 * rate else (rate, pcm)
+
+
+class Ginevra(Live):
+    def __init__(self, data_dir, threads, speed, style):
+        super().__init__("ginevra", ginevra.RATE, ginevra.Ginevra(data_dir, threads, speed, style), data_dir, threads, speed)
+        self.phrases = Phrases(os.path.join(data_dir, "ginevra-frasi"),
+                               json.dumps([ginevra.ENGINE, ginevra.SEED, ginevra.SHORT_SEED, self.engine.controls]))
+
+
+class Giulia(Live):
+    def __init__(self, data_dir, threads, speed):
+        super().__init__("giulia", giulia.RATE, giulia.Giulia(data_dir, speed), data_dir, threads, speed)
 
 
 class Handler(AsyncEventHandler):
@@ -266,15 +277,16 @@ class Handler(AsyncEventHandler):
 
 async def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--voice", choices=sorted([*VOICES, "ginevra"]), required=True)
+    p.add_argument("--voice", choices=sorted([*VOICES, "ginevra", "giulia"]), required=True)
     p.add_argument("--uri", default="tcp://127.0.0.1:10200")
     p.add_argument("--data-dir", required=True)
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--speed", type=float, default=1.0)
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    if a.voice == "ginevra":
-        synth = Ginevra(a.data_dir, a.threads, a.speed, os.environ.get("TTS_STYLE") or ginevra.STYLE)
+    if a.voice in ("ginevra", "giulia"):
+        synth = (Giulia(a.data_dir, a.threads, a.speed) if a.voice == "giulia" else
+                 Ginevra(a.data_dir, a.threads, a.speed, os.environ.get("TTS_STYLE") or ginevra.STYLE))
         await synth.start()
     else:
         synth = Synth(a.voice, a.data_dir, a.threads, a.speed)

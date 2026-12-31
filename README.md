@@ -145,6 +145,7 @@ Lo script:
 | `voxlock` 1.4.0 | toglie le altre voci mentre parli |
 | `wyoming-piper` 2.5.4 | server TTS (Piper) |
 | `num2words` 0.5.14 | numeri in parole per le altre voci |
+| `qemu-user` (pacchetto Debian) | solo con `VOICE=giulia`: esegue il suo motore, che è per ARM |
 | `pysilero-vad` 3.4.1 | rileva quando hai smesso di parlare |
 | `httpx` 0.28.1 | chiamate in streaming all'agente |
 | `numpy` 2.5.5 | riconoscimento del sussurro e attenuazione dell'audio |
@@ -160,11 +161,12 @@ Lo script:
 | `it_IT-paola-medium` (predefinita) | Piper | circa 0,2 s | 79 MB |
 | `serena` (consigliata) | Piper | 0,1–0,9 s | 109 MB |
 | `ginevra` (la più naturale) | ZONOS3-Mini | 0,8–1,1 s | 1,1 GB |
+| `giulia` (quella dell'Alexa originale) | Ivona, di Amazon | circa 0,1 s | 216 MB |
 | `dii` | Piper | circa 0,2 s | 79 MB |
 | `kokoro-sara` | Kokoro | 1–3 s | 384 MB |
 | `supertonic-f1` … `supertonic-f5` | Supertonic 3 | 1–2 s | 139 MB |
 
-Sono femminili e italiane. La voce originale di Alexa non è disponibile fuori dal cloud di Amazon. Tutte tranne Paola usano
+Sono femminili e italiane. Tutte tranne Paola usano
 [`echobridge/tts_server.py`](echobridge/tts_server.py), che prima della sintesi scrive in parole numeri, ore e simboli.
 `serena` è di Marco Baccarani ([Hugging Face](https://huggingface.co/committa/it_IT-serena-high), CC BY 4.0), addestrata su
 audio sintetico di Qwen3-TTS.
@@ -182,6 +184,16 @@ calma e colloquiale dell'originale. Gira tutta sul processore:
 - **Stile.** `TTS_STYLE` in `echo-bridge.env` ha gli stessi cursori di [Zonos Voice Studio](https://zyphra.com/zonos3-mini/localplayground),
   per esempio `TTS_STYLE="age=-1 intonation=1 chatty=1.5 calm=1.5"`. Poi `systemctl restart wyoming-piper echo-bridge`.
 - **Motore.** Lo compila [`zonos3.yml`](.github/workflows/zonos3.yml) dai sorgenti di Zyphra e lo pubblica nelle release di questo repository.
+
+**Giulia** è la voce italiana che Amazon prevede per gli Echo Show (Ivona, versione del 2018), con il motore che l'Echo Show 8 ha nel firmware:
+
+- **Dove gira.** Nel container, non sull'Echo: `qemu-arm` esegue il motore, che è per ARM, e
+  [`giulia/giulia.c`](giulia/giulia.c) fa le veci di Android. Occupa circa 210 MB di RAM e impiega 5–10 secondi a partire, poi resta pronta.
+- **File di Amazon.** Non sono in questo repository e non vanno ridistribuiti. Al primo avvio il container li scarica dai server di
+  Amazon: la voce (195 MB) e la prima parte del firmware (323 MB), da cui tiene 8 file. Restano in `/var/lib/echo-bridge/voci/giulia`.
+- **Riserva.** Se il motore non parte o si ferma, le frasi le dice Serena, e il log ne dice il motivo:
+  `journalctl -u wyoming-piper | grep giulia`.
+- **Programma.** `giulia.c` lo compila [`giulia.yml`](.github/workflows/giulia.yml), che lo pubblica nelle release di questo repository.
 
 ### A4. Collega l'agente
 

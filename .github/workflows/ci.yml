@@ -57,13 +57,14 @@ jobs:
       - name: Controllo sintassi
         run: |
           .venv/bin/python -m compileall -q echobridge selftest.py tests
-          bash -n install.sh tests/run_test.sh tests/ci.sh
+          bash -n install.sh giulia/build.sh tests/run_test.sh tests/ci.sh
           set -a; . ./echo-bridge.env; set +a; .venv/bin/python -c "import echobridge.server, echobridge.esphome_echo, echobridge.wyoming_echo"
 
       - name: Numeri in parole, "Alexa" seguito da una pausa
         run: |
           .venv/bin/python tests/spoken_test.py
           .venv/bin/python tests/ginevra_test.py
+          .venv/bin/python tests/giulia_test.py
           .venv/bin/python tests/stt_window_test.py
           .venv/bin/python tests/stt_qwen_test.py
           .venv/bin/python tests/stt_cohere_test.py

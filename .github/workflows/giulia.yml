@@ -1,0 +1,34 @@
+# Compila il programma che fa parlare la voce "giulia" (giulia/giulia.c) e lo pubblica nelle release, dove lo prende
+# VOICE=giulia bash install.sh. Dentro non c'è niente di Amazon. Per una versione nuova: TAG qui, HOST in echobridge/giulia.py.
+name: Motore Giulia
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/giulia.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TAG: giulia-1
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compila e pubblica
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG c'è già"; exit 0; fi
+          grep -q "^HOST = \"$TAG\"" echobridge/giulia.py
+          sudo apt-get update && sudo apt-get install -y clang lld
+          mkdir out && bash giulia/build.sh out/giulia
+          cd out && file giulia && sha256sum giulia > giulia.sha256 && cat giulia.sha256
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "Motore Giulia ($TAG)" \
+            --notes "giulia/giulia.c compilato per ARM. Lo scarica VOICE=giulia bash install.sh." giulia giulia.sha256
