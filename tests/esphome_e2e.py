@@ -2,7 +2,7 @@
 """Test end-to-end della modalità ESPHome: build/hassmic-host (Echo simulato, -P esphome) <-> echobridge <-> server
 finti (tests/fakes.py), più il server MCP del bridge. Uso: esphome_e2e.py <hassmic-host> <wav voce>
 La fase I usa il simulatore con lo schermo: <hassmic-host>-screen, compilato con make build/hassmic-host-screen."""
-import asyncio, glob, os, shutil, signal, subprocess, sys, tempfile, time, wave
+import asyncio, glob, os, re, shutil, signal, subprocess, sys, tempfile, time, wave
 
 import numpy as np
 
@@ -1254,9 +1254,9 @@ async def phase_p():
         check(await wait_for(lambda: elog().count("alarm: off") > n, 25), "\"Alexa, ferma il timer\": smette"); await asyncio.sleep(1.5); up = await now()
         check(up > 0.9 * full and (await post("/api/music"))["state"] == "playing", f"la musica continua e risale: {up:.0f}")
         check(read(s.fakes_log).count("llm: messages") == asked, "senza chiedere all'agente")
-        n = blog().count("fine risposta"); s.wake()
-        check(await wait_for(lambda: read(s.fakes_log).count("llm: messages") > asked, 25), "se non suona niente la stessa frase va all'agente")
-        await wait_for(lambda: blog().count("fine risposta") > n, 15)
+        s.wake()
+        check(await wait_for(lambda: "Non c'è nessun timer in corso." in read(s.fakes_log), 25), "se non suona niente la stessa frase lo dice")
+        await asyncio.sleep(2)
 
         await post("/api/music", {"url": src.url + "breve/short.mp3", "title": "Breve"}); await asyncio.sleep(1)
         check(await rings() and await wait_for(lambda: "brano finito: Breve" in blog(), 8), "un brano che finisce mentre suona")
@@ -1299,6 +1299,45 @@ async def phase_q():
         shutil.rmtree(s.dir, ignore_errors=True)
 
 
+async def phase_r():
+    print("== R. comandi semplici: risponde il bridge, senza l'agente")
+    src = MuteSource(18328); s = Setup(17005, 18206, False); music = os.path.join(s.dir, "music.raw")
+    blog, fakes = (lambda: read(s.bridge_log)), (lambda: read(s.fakes_log))
+    post = lambda path, body=None: asyncio.to_thread(http_json, s.http_port, path, body)
+    said = ("Che ore sono?", "Metti un timer di 10 minuti per la pasta.", "Quanto manca?", "Volume a 7.", "Pausa.", "Riprendi.", "Che ore sono a Tokyo?")
+    async def ask():
+        """Quanto passa fra il testo e la voce, e cosa ha detto."""
+        n, m = blog().count("hai detto"), fakes().count("tts:")
+        s.wake()
+        check(await wait_for(lambda: blog().count("hai detto") > n, 25), f"\"{said[n]}\""); await asyncio.sleep(3)
+        spoken = [x for x in fakes().splitlines() if x.startswith("tts:")][m:]
+        return spoken[0] if spoken else ""
+    async def state():
+        return (await post("/api/music"))["state"]
+    try:
+        s.start_fakes(FAKE_HEARD="|".join("Alexa, " + x for x in said))
+        s.start_echo(extra=("-z", "17006"), env={"HASSMIC_MUSIC": music, "HASSMIC_OUTPUT_LATENCY_MS": "0"})
+        await asyncio.sleep(1.5); s.start_bridge(FOLLOWUP="0", SENDSPIN_ECHO_PORT="17006", SENDSPIN_SERVER_PORT="18929", STT_EARLY="0")
+        check(await wait_for(lambda: "lettore Sendspin abbinato" in blog(), 25), "collegato"); await asyncio.sleep(3)      # le frasi d'errore pronte
+        await post("/api/music", {"url": src.url + "breve/song.webm", "title": "Canzone"}); await wait_for(lambda: os.path.exists(music), 15)
+        check(re.search(r"Sono le \d+:\d\d|È l'una|È mezzanotte", r := await ask()), f"dice l'ora: {r}")
+        check("Timer per la pasta di 10 minuti, da adesso." in (r := await ask()), f"timer: {r}")
+        t = (await post("/api/timers?action=list"))["timers"]
+        check([(x["name"], x["total_seconds"]) for x in t] == [("pasta", 600)], f"il tool dell'agente lo vede: {t}")
+        check("Al timer pasta mancano 9 minuti" in (r := await ask()) or "mancano 10 minuti" in r, f"quanto manca: {r}")
+        check("Volume a 7." in (r := await ask()) and (await post("/api/volume"))["volume"] == 70, f"volume: {r}")
+        check(await ask() == "" and await state() == "paused", "pausa, senza parlare")
+        check(await ask() == "" and await state() == "playing", "riprende, senza parlare")
+        check("llm: messages" not in fakes(), "l'agente non è mai stato interpellato")
+        await ask(); check("a Tokyo" in fakes(), "\"Che ore sono a Tokyo\" va all'agente")
+        check("Traceback" not in blog() and "errore in sottofondo" not in blog(), "nessun errore nel log")
+    finally:
+        s.close(); src.close()
+        if FAILED:
+            print("--- bridge ---\n" + blog()[-3500:] + "\n--- fakes ---\n" + fakes()[-2000:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
 async def main():
     if os.environ.get("ONLY"):
         await globals()["phase_" + os.environ["ONLY"]]()
@@ -1324,6 +1363,7 @@ async def main():
     await phase_o()
     await phase_p()
     await phase_q()
+    await phase_r()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 

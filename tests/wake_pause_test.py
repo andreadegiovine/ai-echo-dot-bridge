@@ -4,6 +4,7 @@ import os
 import sys
 from unittest import mock
 
+os.environ["QUICK_REPLIES"] = "0"                                 # qui conta il testo che arriva all'agente
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from echobridge import esphome_echo, speech  # noqa: E402
 from echobridge.config import ECHOS  # noqa: E402,F401

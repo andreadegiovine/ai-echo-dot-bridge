@@ -235,6 +235,24 @@ nano /etc/echo-bridge/echo-bridge.env
   "Alexa". Nel log: `non è la voce di chi ha chiesto`. Per far rispondere chiunque: `FOLLOWUP_VOICE=0`.
   Per non mandare la domanda e la risposta di prima, per esempio se il server tiene già la conversazione: `FOLLOWUP_CONTEXT=0`. Per non riascoltare affatto: `FOLLOWUP=0`.
 
+#### Risposte immediate, senza l'agente
+
+I comandi più semplici li esegue il bridge da solo, così la risposta parte appena finita la trascrizione:
+
+| Cosa | Esempi |
+|---|---|
+| ora e data | "che ore sono", "che giorno è domani", "quanti ne abbiamo oggi" |
+| timer | "timer di 10 minuti per la pasta", "quanto manca?", "annulla il timer della pasta", "annulla tutti i timer" |
+| volume | "volume a 5" (da 0 a 10, oltre è una percentuale), "alza il volume", "più piano", "a quanto è il volume" |
+| musica | "pausa", "riprendi" (senza parlare) |
+
+- Vale solo se **tutta** la frase è uno di questi comandi. "Che ore sono a Tokyo", "timer di 10 minuti e spegni la luce" o "annulla
+  il timer" quando ce ne sono due vanno all'agente, come sveglie, brani e tutto il resto. Ci va anche la risposta a una sua domanda.
+- Timer, volume e musica sono gli stessi che l'agente legge con i suoi strumenti ([REQUESTS.md](REQUESTS.md)): li trova aggiornati.
+  Non sa però che hai fatto la domanda, perché non gli arriva.
+- L'ora è quella del container, nel fuso di `TIMEZONE`.
+- Nel log: `risposta immediata, senza l'agente`. Per mandare tutto all'agente: `QUICK_REPLIES=0`. Solo in modalità ESPHome.
+
 ### A5. Autotest del container (ancora senza Echo)
 
 ```bash

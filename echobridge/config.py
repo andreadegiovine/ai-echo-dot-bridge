@@ -83,6 +83,7 @@ HTTP_HOST = env("HTTP_HOST", "0.0.0.0")
 HTTP_PORT = env("HTTP_PORT", 8124, int)
 PUBLIC_HOST = env("PUBLIC_HOST", "")                 # vuoto: l'indirizzo con cui il container raggiunge l'Echo
 API_TOKEN = env("API_TOKEN", "")                     # se impostato, richiesto da /api e /mcp (Authorization: Bearer)
+QUICK_REPLIES = flag("QUICK_REPLIES", True)          # ora, data, timer, volume e pausa: risponde il bridge, senza l'agente
 FOLLOWUP = flag("FOLLOWUP", True)                    # risposta con una domanda alla fine: l'Echo riascolta senza "Alexa"
 FOLLOWUP_WAIT_S = env("FOLLOWUP_WAIT_S", 10.0, float)  # quanto aspetta che tu cominci a rispondere alla domanda
 FOLLOWUP_VOICE = flag("FOLLOWUP_VOICE", True)        # alla domanda risponde solo chi ha chiesto o una voce di casa, non la TV

@@ -75,6 +75,7 @@ jobs:
           ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/wake_pause_test.py
           ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/unsure_test.py
           ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/ring_test.py
+          .venv/bin/python tests/quick_test.py
 
       - name: Cache dei modelli per isolare la voce
         uses: actions/cache@v4

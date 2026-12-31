@@ -24,7 +24,7 @@ import time
 import aioesphomeapi as api
 from aioesphomeapi import VoiceAssistantEventType as Ev
 
-from . import audio, config as c, speech
+from . import audio, config as c, quick, speech
 from .music import Music
 from .planner import Planner
 
@@ -461,16 +461,19 @@ class EsphomeEcho:
                 log.info("%s: fermo la suoneria", self.name)
                 self.cli.button_command(self.by_id["stop_ringing"].key)
                 self.unsure = None
-                stream.finish()
-                self._send(Ev.VOICE_ASSISTANT_INTENT_START)
-                self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "0"})
-                self._send(Ev.VOICE_ASSISTANT_RUN_END)
+                self._end_silent(stream)
                 return
             if whispered:
                 stream.gain = speech.whisper_gain()
+            mine = not answer or self.unsure is not None           # la risposta a una domanda dell'agente è per lui
             ask, question = self._sure(text, ask)
+            fast = quick.answer(self, ask) if c.QUICK_REPLIES and mine and not question else None
             if question:
                 await self._say(question[0], stream, question[1])
+            elif fast is not None:
+                self.followup = None
+                log.info("%s: risposta immediata, senza l'agente", self.name)
+                await self._say(fast, stream, False) if fast else self._end_silent(stream)
             else:
                 await self._reply(ask, stream)
         except asyncio.CancelledError:
@@ -541,6 +544,13 @@ class EsphomeEcho:
         self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "1" if listen else "0"})
         self.reopens = listen
         self._speak_end(stream, text)
+
+    def _end_silent(self, stream):
+        """Fatto, senza dire niente."""
+        stream.finish()
+        self._send(Ev.VOICE_ASSISTANT_INTENT_START)
+        self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "0"})
+        self._send(Ev.VOICE_ASSISTANT_RUN_END)
 
     def _think(self):
         self._thinking_at = time.monotonic()
