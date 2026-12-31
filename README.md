@@ -442,7 +442,7 @@ INFO Echo Dot 3 5695c4: fine risposta (1 frasi)
 | **Domande di seguito** | se la risposta finisce con "?", l'Echo riascolta da solo, senza "Alexa" |
 | **"Hai detto …?"** | se il riconoscimento non è sicuro chiede conferma e riascolta, invece di fare la cosa sbagliata (solo con `STT=cohere`) |
 | **Sussurro** | il sensore dell'Echo con il modello originale di Amazon, se è installato; altrimenti la stima del bridge |
-| **Timer** | li chiede l'agente con `set_timer`; l'anello mostra il tempo, alla fine suona; "Alexa, stop" o il tasto lo fermano |
+| **Timer** | li chiede l'agente con `set_timer`; l'anello mostra il tempo, alla fine suona; "Alexa, stop", "ferma il timer", "spegnilo" o il tasto lo fermano, e la musica continua |
 | **Sveglie** | a un orario, anche ricorrenti (feriali, weekend, giorni scelti); suonano anche con "non disturbare" |
 | **Promemoria** | l'Echo li dice all'ora stabilita, anche ricorrenti; con "non disturbare" aspettano che finisca |
 | **Notifiche** | l'anello pulsa giallo finché l'agente non le legge ("Alexa, che notifiche ho?") |
@@ -543,6 +543,8 @@ Perché passare dal bridge e non dare l'URL all'Echo direttamente:
   da solo, con il token che l'Echo gli dà sul collegamento cifrato: nel log `lettore Sendspin abbinato`.
 - **Anche mentre suona un timer o una sveglia la musica si abbassa** (sempre 16 dB) e torna al volume di prima appena
   smette. Qui l'Echo non lo fa da solo: ci pensa il bridge, nel log `suona un timer: musica abbassata`.
+  Mentre suona, "ferma il timer", "spegni la sveglia" o "basta così" fermano la suoneria subito, senza passare dall'agente
+  (per lui quel timer è già finito): nel log `fermo la suoneria`. Tutto il resto gli arriva come sempre.
 - **Ripiego senza Sendspin** (`SENDSPIN=0`, o un Echo con Sendspin spento): la musica passa dal media player, che
   suona un URL alla volta. Lì il bridge non può abbassarla: la mette in pausa quando parli o c'è un annuncio e la
   riprende dal punto in cui era.

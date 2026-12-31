@@ -457,6 +457,15 @@ class EsphomeEcho:
             self._send(Ev.VOICE_ASSISTANT_STT_END, {"text": text})
             if speech.is_stop(text):
                 await asyncio.sleep(1)                            # se è per la musica o la suoneria l'Echo annulla qui
+            if self.rings_for(text):                              # l'agente non può: per lui quel timer è già finito
+                log.info("%s: fermo la suoneria", self.name)
+                self.cli.button_command(self.by_id["stop_ringing"].key)
+                self.unsure = None
+                stream.finish()
+                self._send(Ev.VOICE_ASSISTANT_INTENT_START)
+                self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "0"})
+                self._send(Ev.VOICE_ASSISTANT_RUN_END)
+                return
             if whispered:
                 stream.gain = speech.whisper_gain()
             ask, question = self._sure(text, ask)
@@ -660,6 +669,14 @@ class EsphomeEcho:
         if ent is None or (kinds and not isinstance(ent, kinds)):
             raise ValueError(f"entità sconosciuta su {self.name}: {ref}")
         return ent
+
+    def rings_for(self, text) -> bool:
+        """Sta suonando un timer o una sveglia, e la frase chiede di farlo smettere (non nomina un altro ancora in corso)."""
+        ent = self.by_id.get("timer_ringing")
+        if ent is None or "stop_ringing" not in self.by_id or not getattr(self.states.get(ent.key), "state", False):
+            return False
+        names = [t["name"] for t in self.planner.timers_list() if t.get("name")]
+        return speech.silences(text) and not any(re.search(rf"\b{re.escape(n)}\b", text, re.I) for n in names)
 
     def media_player(self):
         return next(e for e in self.entities.values() if isinstance(e, api.MediaPlayerInfo))

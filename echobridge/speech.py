@@ -539,6 +539,19 @@ def is_stop(text: str) -> bool:
     return text.strip(" .!?,").lower() in ("stop", "basta")
 
 
+SILENCE = re.compile(
+    r"\W*(?:ok(?:ay)?\W+|va bene\W+|s[iì]\W+)?(?:"
+    r"(?:ferma|spegni|stoppa|blocca|interrompi|disattiva|chiudi|togli|annulla|cancella|stop|basta|silenzia|zittisci)(?:l[oa]|ti)?"
+    r"(?:\W+(?:con\W+)?(?:il|la|l|lo|i|le|questo|questa|quel|quella)?\W*(?:timer|sveglia|sveglie|suoneria|allarme|promemoria)"
+    r"(?:\W+(?:del|della|dello|dell|dei|delle|di|per)\b(?!.*\b(?:e|poi|dopodomani|domani|stasera|(?:lune|marte|mercole|giove|vener)d[iì]|sabato|domenica)\b).{1,30})?)?"
+    r"|basta così|ho (?:sentito|capito)|silenzio|zitt[oa]|smettila)(?:\W+(?:grazie|per favore))?\W*", re.I)
+
+
+def silences(text: str) -> bool:
+    """Mentre suona un timer o una sveglia: "ferma il timer", "spegnila", "basta così" parlano della suoneria."""
+    return bool(SILENCE.fullmatch(text))
+
+
 async def transcribe(pcm: bytes) -> str:
     return await _transcribe(c.STT_URI, pcm)
 

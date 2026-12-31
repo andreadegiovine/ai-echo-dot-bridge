@@ -1219,9 +1219,9 @@ async def phase_p():
         await post("/api/timers", {"seconds": 1, "name": "uova"})
         return await wait_for(lambda: elog().count("rings") > n, 6)
     try:
-        s.start_fakes()
+        s.start_fakes(FAKE_HEARD="Alexa, che tempo fa domani?|Alexa, ferma il timer.")
         s.start_echo(extra=("-z", "17006"), env={"HASSMIC_MUSIC": music, "HASSMIC_OUTPUT_LATENCY_MS": "0"})
-        await asyncio.sleep(1.5); s.start_bridge(FOLLOWUP="0", SENDSPIN_ECHO_PORT="17006", SENDSPIN_SERVER_PORT="18929")
+        await asyncio.sleep(1.5); s.start_bridge(FOLLOWUP="0", SENDSPIN_ECHO_PORT="17006", SENDSPIN_SERVER_PORT="18929", STT_EARLY="0")
         check(await wait_for(lambda: "lettore Sendspin abbinato" in blog(), 25), "collegato")
         await post("/api/music", {"url": src.url + "breve/song.webm", "title": "Canzone"})
         await wait_for(lambda: msize() > 96000, 15); await asyncio.sleep(2); full = await now()
@@ -1248,6 +1248,15 @@ async def phase_p():
         check(await wait_for(lambda: elog().count("alarm: off") > n, 5), "fermato con \"Stop ringing\""); await asyncio.sleep(1.5); up = await now()
         check(up > 0.9 * full and (await post("/api/music"))["state"] == "playing", f"e la musica risale: {up:.0f}")
         check((j := smooth(m0)) < 1.6, f"senza buchi né scalini: {j}")
+
+        check(await rings(), "ancora un timer"); await asyncio.sleep(1)
+        n, asked = elog().count("alarm: off"), read(s.fakes_log).count("llm: messages"); s.wake()
+        check(await wait_for(lambda: elog().count("alarm: off") > n, 25), "\"Alexa, ferma il timer\": smette"); await asyncio.sleep(1.5); up = await now()
+        check(up > 0.9 * full and (await post("/api/music"))["state"] == "playing", f"la musica continua e risale: {up:.0f}")
+        check(read(s.fakes_log).count("llm: messages") == asked, "senza chiedere all'agente")
+        n = blog().count("fine risposta"); s.wake()
+        check(await wait_for(lambda: read(s.fakes_log).count("llm: messages") > asked, 25), "se non suona niente la stessa frase va all'agente")
+        await wait_for(lambda: blog().count("fine risposta") > n, 15)
 
         await post("/api/music", {"url": src.url + "breve/short.mp3", "title": "Breve"}); await asyncio.sleep(1)
         check(await rings() and await wait_for(lambda: "brano finito: Breve" in blog(), 8), "un brano che finisce mentre suona")
