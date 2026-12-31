@@ -757,6 +757,16 @@ stare" o ripetere la frase. Se non capisce nemmeno la seconda volta lascia perde
 con la TV accesa, si è fermato su circa metà di quelle capite male e su 2 di quelle giuste ogni 100. Nel log: `non sono sicuro di aver
 capito`. Se chiede troppo abbassa il valore, `0` per non chiedere mai; con `FOLLOWUP=0` non può chiedere.
 
+**Impara le frasi di casa.** Quando non è sicuro, il motore controlla se l'audio somiglia a una delle frasi che dite spesso, e in quel
+caso l'Echo propone quella: "Hai detto: riproduci ninna nanna?" invece di "riproducimi in anatema". La esegue solo se rispondi sì.
+
+- Una frase conta dalla **seconda volta** che viene capita bene, o confermata con un sì. Non impara le parole singole, le frasi oltre le
+  10 parole e le risposte alle domande dell'agente; dopo 60 giorni senza sentirla la dimentica. I numeri devono coincidere: "timer di 9
+  minuti" non diventa quello solito da 5.
+- L'elenco è in `STATE_DIR/frasi-imparate.json`, leggibile solo dal bridge, e resta nel container. Per ricominciare: cancella il file e
+  riavvia `echo-bridge`. Per spegnerlo: `LEARN_PHRASES=0`.
+- Nel log: `frase di casa imparata` e `somiglia a una frase di casa`.
+
 #### Altri motori
 
 `STT=turbo` (Whisper large-v3-turbo), `STT=parakeet` (il più rapido), `STT=large-v3` (3 GB da scaricare, circa 3,6 GB di RAM), `STT=qwen`.

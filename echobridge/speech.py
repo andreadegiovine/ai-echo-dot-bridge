@@ -14,7 +14,6 @@ from . import isolate                                            # prima di Sile
 
 import httpx
 import numpy as np
-from num2words import num2words
 from pysilero_vad import SileroVoiceActivityDetector
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
@@ -22,7 +21,7 @@ from wyoming.client import AsyncClient
 from wyoming.error import Error
 from wyoming.tts import Synthesize, SynthesizeVoice
 
-from . import config as c
+from . import config as c, phrases
 from .planner import now_local
 
 log = logging.getLogger("echo-bridge")
@@ -107,11 +106,12 @@ def strip_wake_word(text):
 
 
 class Heard(str):
-    """Quello che hai detto, con la sicurezza del riconoscimento (0-1) e se è una frase di casa già completa."""
+    """Quello che hai detto, con la sicurezza del riconoscimento (0-1), se è una frase di casa già completa e, quando non è sicuro,
+    la frase che dici di solito più vicina all'audio."""
 
-    def __new__(cls, text, sure=1.0, complete=False):
+    def __new__(cls, text, sure=1.0, complete=False, maybe=""):
         self = super().__new__(cls, text)
-        self.sure, self.complete = sure, complete
+        self.sure, self.complete, self.maybe = sure, complete, maybe
         return self
 
 
@@ -494,10 +494,7 @@ def save_audio(pcm: bytes, name: str):
 
 def same_words(a: str, b: str) -> bool:
     """Uguali a parte maiuscole, punteggiatura, spazi e numeri in cifre o in parole."""
-    def key(t):
-        t = re.sub(r"\d{1,12}", lambda m: num2words(int(m.group()), lang="it"), t.lower())
-        return re.sub(r"[\W_]", "", t)
-    return key(a) == key(b)
+    return phrases.key(a) == phrases.key(b)
 
 
 async def hear(pcm: bytes) -> tuple[str, str]:
@@ -505,7 +502,8 @@ async def hear(pcm: bytes) -> tuple[str, str]:
     cose diverse, il messaggio le contiene tutte e due e sceglie l'agente. Se uno dei due non risponde basta l'altro."""
     if not c.STT2_URI:
         text = await transcribe(pcm)
-        text = Heard(strip_wake_word(text), getattr(text, "sure", 1.0), getattr(text, "complete", False))
+        text = Heard(strip_wake_word(text), getattr(text, "sure", 1.0), getattr(text, "complete", False),
+                     getattr(text, "maybe", ""))
         return text, str(text)
     second = asyncio.get_running_loop().create_task(_transcribe(c.STT2_URI, pcm))
     try:
@@ -568,7 +566,8 @@ async def _transcribe(uri: str, pcm: bytes) -> str:
 
 async def _transcribe_with(uri, pcm):
     async with AsyncClient.from_uri(uri) as stt:
-        await stt.write_event(Transcribe(language=c.STT_LANG).event())
+        usual = phrases.house().usual() if uri == c.STT_URI and c.FOLLOWUP and c.STT_CONFIDENCE > 0 else []
+        await stt.write_event(Transcribe(language=c.STT_LANG, context={"usual": usual, "below": c.STT_CONFIDENCE} if usual else None).event())
         await stt.write_event(AudioStart(rate=RATE, width=WIDTH, channels=CH).event())
         for i in range(0, len(pcm), 3200):
             await stt.write_event(AudioChunk(rate=RATE, width=WIDTH, channels=CH, audio=pcm[i:i + 3200]).event())
@@ -580,7 +579,8 @@ async def _transcribe_with(uri, pcm):
             if Error.is_type(ev.type):
                 raise SttError(f"STT: {Error.from_event(ev).text}")
             if Transcript.is_type(ev.type):
-                return Heard(clean_transcript(Transcript.from_event(ev).text), float(ev.data.get("confidence", 1)), bool(ev.data.get("complete")))
+                return Heard(clean_transcript(Transcript.from_event(ev).text), float(ev.data.get("confidence", 1)), bool(ev.data.get("complete")),
+                             str(ev.data.get("maybe") or ""))
 
 
 _tts_format = None

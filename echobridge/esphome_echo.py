@@ -24,7 +24,7 @@ import time
 import aioesphomeapi as api
 from aioesphomeapi import VoiceAssistantEventType as Ev
 
-from . import audio, config as c, quick, speech
+from . import audio, config as c, phrases, quick, speech
 from .music import Music
 from .planner import Planner
 
@@ -466,7 +466,11 @@ class EsphomeEcho:
             if whispered:
                 stream.gain = speech.whisper_gain()
             mine = not answer or self.unsure is not None           # la risposta a una domanda dell'agente è per lui
+            before = self.unsure and self.unsure[0]
             ask, question = self._sure(text, ask)
+            # solo quello che ha capito bene o che hai confermato; non le risposte alle domande dell'agente
+            if mine and not question and (ask == before or ask == str(text) and getattr(text, "sure", 1.0) >= c.STT_CONFIDENCE):
+                phrases.house().heard(ask)
             fast = quick.answer(self, ask) if c.QUICK_REPLIES and mine and not question else None
             if question:
                 await self._say(question[0], stream, question[1])
@@ -525,10 +529,15 @@ class EsphomeEcho:
         if before is not None:
             log.info("%s: ancora non sicuro (%.2f): lascio stare", self.name, sure)
             return ask, ("Scusa, non ho capito.", False)
-        repeat = len(text.split()) < 2 or sure < c.STT_CONFIDENCE - 0.2      # così incerto che ridirlo non serve
+        maybe = getattr(text, "maybe", "")                       # la frase che dici di solito più vicina a quello che ha sentito
+        if quick.numbers(text) and quick.numbers(text) != quick.numbers(maybe):      # "timer di 9 minuti" non è quello solito da 5
+            maybe = ""
+        repeat = not maybe and (len(text.split()) < 2 or sure < c.STT_CONFIDENCE - 0.2)      # così incerto che ridirlo non serve
+        if maybe:
+            log.info("%s: somiglia a una frase di casa: %r", self.name, maybe)
         log.info("%s: non sono sicuro di aver capito (%.2f): chiedo %s", self.name, sure, "di ripetere" if repeat else "conferma")
-        self.unsure = "" if repeat else ask, time.monotonic()
-        return ask, ("Scusa, non ho capito. Puoi ripetere?" if repeat else f"Non ho capito bene. Hai detto: {text.rstrip(' .!?,')}?", True)
+        self.unsure = "" if repeat else maybe or ask, time.monotonic()
+        return ask, ("Scusa, non ho capito. Puoi ripetere?" if repeat else f"Non ho capito bene. Hai detto: {(maybe or text).rstrip(' .!?,')}?", True)
 
     async def _say(self, text, stream, listen):
         """Una frase del bridge al posto della risposta dell'agente."""

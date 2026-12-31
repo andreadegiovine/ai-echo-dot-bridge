@@ -1194,6 +1194,31 @@ async def phase_o():
         shutil.rmtree(s.dir, ignore_errors=True)
 
 
+async def phase_s():
+    print("== S. impara le frasi di casa e le usa per capire quella detta male")
+    s = Setup(17051, 18560, False); blog, flog = (lambda: read(s.bridge_log)), (lambda: read(s.fakes_log))
+    async def ask(n):
+        await asyncio.sleep(4); s.wake()
+        check(await wait_for(lambda: blog().count("hai detto") >= n, 25), f"richiesta {n}")
+    try:
+        s.start_fakes(FAKE_HEARD="Alexa, riproduci Ninna Nanna.~1|No, grazie.~1|Alexa, riproduci ninna nanna!~1|Alexa, riproducimi in anatema.~0.75~riproduci ninna nanna!|Sì.~0.95")
+        s.start_echo(); await asyncio.sleep(1.5); s.start_bridge(STT_EARLY="0")
+        check(await wait_for(lambda: "collegato a" in blog(), 25), "collegato")
+        await ask(1); check(await wait_for(lambda: blog().count("hai detto") == 2, 15), "l'agente finto chiede \"Ti serve altro?\"")
+        check("frase di casa imparata" not in blog(), "una volta non basta")
+        await ask(3); check(await wait_for(lambda: "frase di casa imparata: 'riproduci ninna nanna!'" in blog(), 5), "la seconda volta la impara")
+        await ask(4); check("stt: frasi di casa ['riproduci ninna nanna!']" in flog(), "il riconoscimento riceve le frasi di casa")
+        check(await wait_for(lambda: "Hai detto: riproduci ninna nanna?" in flog(), 15) and "anatema" not in flog(), "propone la frase di casa")
+        check(await wait_for(lambda: "confermato: 'riproduci ninna nanna!'" in blog(), 30), "sente il sì")
+        check(await wait_for(lambda: flog().count('"content": "riproduci ninna nanna!"') == 2, 5) and "anatema" not in flog(), "e all'agente arriva quella")
+        check("Traceback" not in blog(), "nessun errore nel log")
+    finally:
+        s.close()
+        if FAILED:
+            print("--- bridge ---\n" + blog()[-2500:] + "\n--- fakes ---\n" + flog()[-2000:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
 async def phase_p():
     print("== P. un timer suona sopra la musica: si abbassa subito, e risale quando smette")
     src = MuteSource(18328); s = Setup(17005, 18206, False); music = os.path.join(s.dir, "music.raw")
@@ -1301,7 +1326,7 @@ async def phase_q():
 
 async def phase_r():
     print("== R. comandi semplici: risponde il bridge, senza l'agente")
-    src = MuteSource(18328); s = Setup(17005, 18206, False); music = os.path.join(s.dir, "music.raw")
+    src = MuteSource(18540); s = Setup(17041, 18550, False); music = os.path.join(s.dir, "music.raw")
     blog, fakes = (lambda: read(s.bridge_log)), (lambda: read(s.fakes_log))
     post = lambda path, body=None: asyncio.to_thread(http_json, s.http_port, path, body)
     said = ("Che ore sono?", "Metti un timer di 10 minuti per la pasta.", "Quanto manca?", "Volume a 7.", "Pausa.", "Riprendi.", "Che ore sono a Tokyo?")
@@ -1316,8 +1341,8 @@ async def phase_r():
         return (await post("/api/music"))["state"]
     try:
         s.start_fakes(FAKE_HEARD="|".join("Alexa, " + x for x in said))
-        s.start_echo(extra=("-z", "17006"), env={"HASSMIC_MUSIC": music, "HASSMIC_OUTPUT_LATENCY_MS": "0"})
-        await asyncio.sleep(1.5); s.start_bridge(FOLLOWUP="0", SENDSPIN_ECHO_PORT="17006", SENDSPIN_SERVER_PORT="18929", STT_EARLY="0")
+        s.start_echo(extra=("-z", "17042"), env={"HASSMIC_MUSIC": music, "HASSMIC_OUTPUT_LATENCY_MS": "0"})
+        await asyncio.sleep(1.5); s.start_bridge(FOLLOWUP="0", SENDSPIN_ECHO_PORT="17042", SENDSPIN_SERVER_PORT="18941", STT_EARLY="0")
         check(await wait_for(lambda: "lettore Sendspin abbinato" in blog(), 25), "collegato"); await asyncio.sleep(3)      # le frasi d'errore pronte
         await post("/api/music", {"url": src.url + "breve/song.webm", "title": "Canzone"}); await wait_for(lambda: os.path.exists(music), 15)
         check(re.search(r"Sono le \d+:\d\d|È l'una|È mezzanotte", r := await ask()), f"dice l'ora: {r}")
@@ -1364,6 +1389,7 @@ async def main():
     await phase_p()
     await phase_q()
     await phase_r()
+    await phase_s()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 

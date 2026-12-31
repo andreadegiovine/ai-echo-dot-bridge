@@ -29,15 +29,18 @@ class Stt(AsyncEventHandler):
         if AudioChunk.is_type(ev.type):
             self.n += len(ev.payload)
         elif Transcribe.is_type(ev.type):
-            LOG.write(f"stt: transcribe lang={Transcribe.from_event(ev).language}\n")
+            t = Transcribe.from_event(ev)
+            LOG.write(f"stt: transcribe lang={t.language}\n")
+            if t.context:
+                LOG.write(f"stt: frasi di casa {t.context['usual']}\n")
         elif AudioStop.is_type(ev.type):
             LOG.write(f"stt: {self.n} bytes ({self.n / 32000:.2f} s)\n")
             HEARD[0] += 1
-            said = os.environ.get("FAKE_HEARD", "Alexa, che tempo fa domani?").split("|")       # una per richiesta, con "~sicurezza"
-            text, _, sure = said[min(HEARD[0], len(said)) - 1].partition("~")
+            said = os.environ.get("FAKE_HEARD", "Alexa, che tempo fa domani?").split("|")       # una per richiesta, con "~sicurezza~frase di casa"
+            text, sure, maybe = (said[min(HEARD[0], len(said)) - 1].split("~") + ["", ""])[:3]
             ev = Transcript(text="" if NOISE and HEARD[0] == 2 else text).event()
             if sure:
-                ev.data["confidence"] = float(sure)
+                ev.data.update(confidence=float(sure), maybe=maybe)
             await self.write_event(ev)
             return False
         return True

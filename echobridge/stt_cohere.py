@@ -51,6 +51,7 @@ WORD = 3.0           # vantaggio di un nome di STT_VOCABULARY
 BEAM, PRUNE = 5, 5.0  # quante ipotesi insieme, e quanto possono stare sotto la migliore
 KNOWN = 0.05, 0.4    # quanto è più credibile di quello che dice il modello una frase di frasi.txt, di una parola e di più: "che ore
                      # sono" detto in fretta ha un punteggio basso perché ce ne sono altre simili, ma per caso non esce
+FAR, FAR_TOKEN = 10.0, -1.8      # una frase detta di solito: quanto può stare sotto la risposta del modello, e il minimo in media a token
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
 WAKE = re.compile(r"^(?:alexa|alexia|alessa|alessia|alex|excellent)(?=[^a-z]|$)[^a-z0-9]*")
 
@@ -303,6 +304,25 @@ class Model:
             ids.append(t)
             lp, past = self.step(hidden, [t], past)
 
+    def closest(self, hidden, start, phrases, score):
+        """La frase dell'elenco più vicina all'audio, "" se sono tutte lontane. score: il punteggio della risposta del modello."""
+        steps, best = {(): start}, (score - FAR, "")              # le frasi che cominciano uguale si calcolano una volta sola
+        for phrase, forms in phrases:
+            for form in forms:
+                ids = self.tok.encode(form, add_special_tokens=False).ids
+                total = 0.0
+                for i, t in enumerate([*ids, EOS]):
+                    done = tuple(ids[:i])
+                    if done not in steps:
+                        steps[done] = self.step(hidden, [ids[i - 1]], steps[done[:-1]][1])
+                    total += float(steps[done][0][t])
+                    if total < best[0]:                           # può solo scendere
+                        break
+                else:
+                    if total >= FAR_TOKEN * (len(ids) + 1):
+                        best = total, phrase
+        return best[1]
+
     def search(self, hidden, start, limit, bias):
         """Le ipotesi migliori con il vantaggio di bias: [(totale, punteggio del modello, testo)]"""
         live, done = [(0.0, [], *start)], []
@@ -327,36 +347,51 @@ class Model:
         return done
 
 
+def forms(phrase, wake):
+    """Come può scriverla il modello, che dà punteggi diversi a "riproduci ninna nanna." e "Riproduci Ninna Nanna."; dopo "Alexa" se
+    l'hai detto. Il punto interrogativo lo mette anche dove non serve."""
+    words = phrase.rstrip(" .!?").split(" ")
+    low, title = " ".join(words).lower(), " ".join([words[0], *(w if len(w) < 4 else w[:1].upper() + w[1:] for w in words[1:])])
+    out = [x + end for end in ".?" for t in dict.fromkeys((" ".join(words), low, title)) for x in (t[:1].lower() + t[1:], t[:1].upper() + t[1:])]
+    return list(dict.fromkeys("Alexa" + (", " if x[:1].islower() else "! ") + x if wake else x for x in out))
+
+
 class Recognizer:
     def __init__(self, model, bias):
         self.model, self.bias = model, bias
         self.lock = asyncio.Lock()                                # una frase alla volta: usa già tutti i core
 
-    def run(self, pcm: bytes, job=None) -> tuple[str, float, bool]:
-        """(testo, sicurezza da 0 a 1, è una frase di frasi.txt già completa)"""
+    def run(self, pcm: bytes, job=None, usual=(), below=0.0) -> tuple[str, float, bool, str]:
+        """(testo, sicurezza da 0 a 1, è una frase di frasi.txt già completa, "" o la frase di usual più vicina all'audio). L'ultima
+        si cerca solo se la sicurezza è sotto below."""
         self.model.job = job
         x = np.frombuffer(pcm[:len(pcm) // 2 * 2], "<i2").astype(np.float32) / 32768
         loud = np.flatnonzero(x)                                  # via il silenzio digitale (hassmic comincia con 0,8 s): con la TV
                                                                   # accesa dimezzava le frasi capite
         x = x[loud[0]:loud[-1] + 1][:MAX_S * 16000] if len(loud) else x[:0]
         if len(x) < 4800:                                         # meno di 0,3 s
-            return "", 1.0, False
+            return "", 1.0, False, ""
         hidden = self.model.enc.run(["last_hidden_state"], {"input_features": features(x)}, job)[0]
         start = self.model.step(hidden, self.model.prompt)
         limit = 12 + int(len(x) / 16000 * 8)
         text, score, n = self.model.greedy(hidden, start, limit)
+        first = score
         if text.strip() and (score <= SURE + SURE_TOKEN * n or self.bias.near(text)):
             _, s, best = max(self.model.search(hidden, start, limit, self.bias), default=(0, score, text))
             if key(best) != key(text):
                 log.info("scelto %r (%.1f) invece di %r (%.1f)", best.strip(), s, text.strip(), score)
             text, score = best, s
         known, complete = self.bias.known(text)
-        return text.strip(), min(1.0, float(np.exp(score / (n + 1))) + known * KNOWN[" " in WAKE.sub("", text.strip().lower())]), complete
+        sure, maybe = min(1.0, float(np.exp(score / (n + 1))) + known * KNOWN[" " in WAKE.sub("", text.strip().lower())]), ""
+        if sure < below and key(text):                            # non solo "Alexa"
+            others = [(p, forms(p, bool(WAKE.match(text.strip().lower())))) for p in usual if key(p) != key(text)]
+            maybe = self.model.closest(hidden, start, others, max(first, score))
+        return text.strip(), sure, complete, maybe
 
-    async def transcribe(self, pcm: bytes) -> tuple[str, float, bool]:
+    async def transcribe(self, pcm: bytes, usual=(), below=0.0) -> tuple[str, float, bool, str]:
         async with self.lock:
             job = ort.RunOptions()
-            work = asyncio.get_running_loop().run_in_executor(None, self.run, pcm, job)
+            work = asyncio.get_running_loop().run_in_executor(None, self.run, pcm, job, usual, below)
             try:
                 return await asyncio.shield(work)
             except asyncio.CancelledError:                        # non serve più: il motore si libera subito per la prossima
@@ -368,7 +403,7 @@ class Recognizer:
 class Handler(AsyncEventHandler):
     def __init__(self, rec, *a, **k):
         super().__init__(*a, **k)
-        self.rec, self.pcm, self.work = rec, bytearray(), None
+        self.rec, self.pcm, self.work, self.usual, self.below = rec, bytearray(), None, [], 0.0
         self.conv = AudioChunkConverter(rate=16000, width=2, channels=1)
 
     async def handle_event(self, ev: Event) -> bool:
@@ -379,6 +414,9 @@ class Handler(AsyncEventHandler):
                                                         description="Cohere Transcribe", version=None, models=[m])]).event())
         elif Transcribe.is_type(ev.type) or AudioStart.is_type(ev.type):
             self.pcm.clear()
+            if Transcribe.is_type(ev.type):                       # dal bridge: le frasi che dici di solito
+                ctx = Transcribe.from_event(ev).context or {}
+                self.usual, self.below = [str(p) for p in ctx.get("usual") or []], float(ctx.get("below") or 0)
         elif AudioChunk.is_type(ev.type):
             self.pcm += self.conv.convert(AudioChunk.from_event(ev)).audio
         elif AudioStop.is_type(ev.type):
@@ -388,10 +426,10 @@ class Handler(AsyncEventHandler):
     async def answer(self, pcm):
         t = time.monotonic()
         try:
-            text, sure, complete = await self.rec.transcribe(pcm)
-            log.info("%.1f s di audio in %.2f s: %s (%.2f)", len(pcm) / 32000, time.monotonic() - t, text, sure)
+            text, sure, complete, maybe = await self.rec.transcribe(pcm, self.usual, self.below)
+            log.info("%.1f s di audio in %.2f s: %s (%.2f)%s", len(pcm) / 32000, time.monotonic() - t, text, sure, f", forse: {maybe}" if maybe else "")
             ev = Transcript(text=text, language="it").event()
-            ev.data.update(confidence=round(sure, 3), complete=complete)      # in più rispetto a Wyoming: chi non li usa li ignora
+            ev.data.update(confidence=round(sure, 3), complete=complete, maybe=maybe)      # in più rispetto a Wyoming: chi non li usa li ignora
             await self.write_event(ev)
         except OSError:                                           # chi ha chiesto è andato via
             pass

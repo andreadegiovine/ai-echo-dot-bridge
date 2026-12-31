@@ -32,6 +32,11 @@ BEFORE = re.compile(rf"(?:(?:{KIND}|ok|okay|senti|allora|ehi|puoi|potresti|riesc
 AFTER = re.compile(rf"(?:\s+(?:{KIND}|adesso|dai))+$")
 
 
+def numbers(text):
+    """I numeri della frase, in cifre: "timer di dieci minuti" -> ["10"]."""
+    return [n for w in plain(text).split() if (n := NUMBERS.get(w, w)).isdigit()]
+
+
 def command(text):
     """La frase senza cortesie e con i numeri in cifre; None se contiene un numero con la virgola o un orario ("1,5 ore", "7:30")."""
     if re.search(r"\d[.,:]\d", text):

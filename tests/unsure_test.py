@@ -19,6 +19,10 @@ CASES = [  # (cosa hai detto, sicurezza)…, cosa arriva all'agente oppure (cosa
     ([("Metti col play.", 0.75), ("Lascia stare.", 0.9)], [(MAYBE.format("Metti col play"), True), ("Va bene.", False)]),
     ([("Mata.", 0.75), ("Marta.", 0.95)], [(REPEAT, True), "Marta."]),                                  # una parola: ridirla non aiuta
     ([("E tutta questa gente", 0.5), ("mentre lava i piatti", 0.6)], [(REPEAT, True), ("Scusa, non ho capito.", False)]),
+    ([("Riproducimi in anatema.", 0.75, "riproduci ninna nanna."), ("Sì.", 0.9)], [(MAYBE.format("riproduci ninna nanna"), True), "riproduci ninna nanna."]),
+    ([("Fermentare.", 0.4, "ferma il timer!"), ("No, vai avanti.", 0.9)], [(MAYBE.format("ferma il timer"), True), "vai avanti."]),
+    ([("Timer di 9 minuti.", 0.75, "timer di 5 minuti."), ("Sì.", 0.9)], [(MAYBE.format("Timer di 9 minuti"), True), "Timer di 9 minuti."]),
+    ([("Posso un timer di nove minuti?", 0.75, "imposta un timer di 9 minuti.")], [(MAYBE.format("imposta un timer di 9 minuti"), True)]),
     ([("Stop.", 0.4)], ["Stop."]),
     ([("No.", 0.9)], ["No."]),                                    # risposta a una domanda dell'agente, non del bridge
 ]
@@ -27,8 +31,8 @@ CASES = [  # (cosa hai detto, sicurezza)…, cosa arriva all'agente oppure (cosa
 def run(said):
     e, out = object.__new__(EsphomeEcho), []
     with mock.patch.object(EsphomeEcho, "name", "Echo", create=True):
-        for text, sure in said:
-            ask, question = e._sure(speech.Heard(text, sure), text)
+        for text, sure, *maybe in said:
+            ask, question = e._sure(speech.Heard(text, sure, False, *maybe), text)
             out.append(question or ask)
     return out
 

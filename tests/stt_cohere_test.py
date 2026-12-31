@@ -6,7 +6,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from echobridge.stt_cohere import int8, PHRASE, WORD, Bias, expand, features, key, read_phrases  # noqa: E402
+from echobridge.stt_cohere import EOS, FAR, PHRASE, WORD, Bias, Model, expand, features, forms, int8, key, read_phrases  # noqa: E402
 
 ALL = read_phrases(os.path.join(ROOT, "frasi.txt"))
 B = Bias(ALL, ["Alexa", "Reggio nell'Emilia", " Coldplay", ""])
@@ -29,7 +29,34 @@ def tiny(attribute=b""):                                          # ModelProto: 
 
 
 LEVEL = pb(5, pb(1, b"accuracy_level") + bytes([24, 4, 160, 1, 2]))
+class Letters(Model):
+    """Al posto del modello: un token a lettera, e ogni lettera diversa da quella "sentita" costa 4."""
+
+    def __init__(self, heard):
+        self.heard, self.tok, self.steps = heard, self, 0
+
+    def encode(self, text, add_special_tokens):
+        return type("", (), {"ids": [ord(ch) + 1000 for ch in text]})
+
+    def step(self, hidden, ids, past=None):
+        self.steps, n = self.steps + 1, 0 if past is None else past + 1
+        lp = np.full(max(EOS, 2000) + 1, -4.0)
+        lp[ord(self.heard[n]) + 1000 if n < len(self.heard) else EOS] = 0
+        return lp, n
+
+
+def closest(heard, *usual, score=0.0):
+    m = Letters(heard)
+    return m.closest(None, m.step(None, []), [(p, forms(p, False)) for p in usual], score), m.steps
+
+
 CHECKS = {
+    "grafie": {"riproduci ninna nanna.", "Riproduci ninna nanna.", "Riproduci Ninna Nanna."} <= set(forms("riproduci Ninna Nanna?", False)),
+    "grafie dopo Alexa": {"Alexa, che ore sono?", "Alexa! Che ore sono?"} <= set(forms("Che ore sono?", True)),
+    "frase di casa vicina": closest("vai avonti.", "ferma il timer", "vai avanti", "vai indietro")[0] == "vai avanti",
+    "frasi di casa lontane": closest("che bella giornata.", "ferma il timer", "vai avanti")[0] == closest("vai avanti.")[0] == "",
+    "frase di casa molto sotto la risposta": closest("vai avonti.", "vai avanti", score=FAR)[0] == "",
+    "le frasi lontane costano poco": closest("vai avanti.", *(f"spegni la luce {i}" for i in range(40)))[1] < 40,
     "8 bit: solo MatMulNBits": int8(tiny()) == (tiny(LEVEL), 1),
     "8 bit: già indicato": int8(tiny(LEVEL)) == (tiny(LEVEL), 0),
     "chiave": key("Alexa, metti un timer di 10 minuti!") == "mettiuntimerdidieciminuti",
