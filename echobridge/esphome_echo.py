@@ -24,7 +24,7 @@ import time
 import aioesphomeapi as api
 from aioesphomeapi import VoiceAssistantEventType as Ev
 
-from . import audio, config as c, phrases, quick, shortcuts, speech
+from . import actions, audio, config as c, phrases, quick, shortcuts, speech
 from .music import Music
 from .planner import Planner
 
@@ -456,6 +456,7 @@ class EsphomeEcho:
                 return
             self._send(Ev.VOICE_ASSISTANT_STT_END, {"text": text})
             shortcuts.regret(self, text, speech.is_stop(text))
+            actions.regret(self, text)
             if speech.is_stop(text):
                 await asyncio.sleep(1)                            # se è per la musica o la suoneria l'Echo annulla qui
             if self.rings_for(text):                              # l'agente non può: per lui quel timer è già finito
@@ -481,8 +482,10 @@ class EsphomeEcho:
                 await self._say(fast, stream, False) if fast else self._end_silent(stream)
             elif c.TOOLS_MCP_URL and c.QUICK_REPLIES and mine:
                 before = self.music.session
-                await self._reply(ask, stream, shortcuts.find(self, ask))
+                await self._reply(ask, stream, shortcuts.find(self, ask) or actions.find(self, ask))
                 shortcuts.after(self, ask, before, self.alone)
+                actions.after(self, ask, self.alone)
+                self.used = None
             else:
                 await self._reply(ask, stream)
         except asyncio.CancelledError:
@@ -512,6 +515,8 @@ class EsphomeEcho:
 
     asker = None                                                  # impronta della voce di chi ha cominciato questo dialogo
     alone = False                                                 # l'ultima risposta l'ha data un tool, senza l'agente
+    used = None                                                   # i tool usati dall'agente per questa richiesta (vedi actions.py)
+    just_did = None                                               # (frase, quando) dell'ultima azione di casa
     just_played = None                                            # (canzone, quando) se l'ha appena fatta partire senza l'agente
     unsure = None                                                 # (testo, quando) se ha chiesto "Hai detto …?"
 
@@ -580,21 +585,20 @@ class EsphomeEcho:
 
     async def _pieces(self, messages, direct):
         """La risposta a pezzi: del tool chiamato direttamente (vedi shortcuts.py), o dell'agente."""
-        self.alone = False
+        self.alone, self.used = False, None
         if direct:
             before = self.music.session
             try:
-                said = await shortcuts.call(*direct[:2])
+                said = await shortcuts.call(direct.tool, direct.args, direct.said)
                 self.alone = True
-                log.info("%s: %s senza l'agente", self.name, direct[0])
-                # a "avanti" risponde già il brano nuovo, come fa Alexa
-                if said and (direct[2] or self.music.session in (None, before)):
+                log.info("%s: %s senza l'agente", self.name, direct.tool)
+                if said and (not direct.quiet or self.music.session in (None, before)):
                     yield said
                 return
             except shortcuts.ToolError as e:
-                log.warning("%s: %s non riuscito, chiedo all'agente: %s", self.name, direct[0], e)
-                if direct[2]:
-                    shortcuts.songs().forget(direct[2])
+                log.warning("%s: %s non riuscito, chiedo all'agente: %s", self.name, direct.tool, e)
+                direct.forget()
+        self.used = []
         async with contextlib.aclosing(speech.ask_agent(messages, user=self.name, device=self.node or self.label)) as pieces:
             async for piece in pieces:
                 yield piece

@@ -78,6 +78,7 @@ jobs:
           .venv/bin/python tests/quick_test.py
           .venv/bin/python tests/phrases_test.py
           .venv/bin/python tests/shortcuts_test.py
+          .venv/bin/python tests/actions_test.py
 
       - name: Cache dei modelli per isolare la voce
         uses: actions/cache@v4

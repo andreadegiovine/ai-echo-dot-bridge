@@ -4,10 +4,12 @@ Funziona se TOOLS_MCP_URL è l'indirizzo del server MCP che usa l'agente, con i 
 volta la cerca sempre l'agente: quando la stessa richiesta ha fatto partire lo stesso brano due volte, dalla terza ci pensa il bridge. Se il
 tool non risponde o dà errore, la richiesta va all'agente come sempre."""
 import asyncio
+import dataclasses
 import logging
 import os
 import re
 import time
+from collections.abc import Callable
 
 import httpx2
 from mcp.client import Client
@@ -37,9 +39,28 @@ class ToolError(Exception):
     pass
 
 
-async def call(tool, args):
+def spoken(result):
     """La frase da dire che c'è nella risposta del tool ("Risposta per l'utente (…): Ecco Volare."). Se non c'è non è andata bene: il server
     MCP restituisce gli errori come testo normale ("Nessun brano trovato…"), scritti per l'agente."""
+    m = re.search(r"Risposta per l'utente(?: \([^)]*\))?: *(\S.*)", result, re.S)
+    if not m:
+        raise ToolError(" ".join(result.split())[:200] or "risposta vuota")
+    return " ".join(m[1].split())
+
+
+@dataclasses.dataclass
+class Direct:
+    """Un tool che il bridge chiama da solo. said: dalla risposta alla frase da dire, o ToolError; forget: se non riesce, dimentica;
+    quiet: non dice niente se è partito un brano nuovo (a "avanti" risponde la musica, come fa Alexa)."""
+    tool: str
+    args: dict
+    said: Callable = spoken
+    forget: Callable = lambda: None
+    quiet: bool = False
+
+
+async def call(tool, args, said=spoken):
+    """La frase da dire, dalla risposta del tool."""
     headers = {"Authorization": f"Bearer {c.TOOLS_MCP_KEY}"} if c.TOOLS_MCP_KEY else {}
     try:
         async with asyncio.timeout(CALL_S), httpx2.AsyncClient(headers=headers, trust_env=False, timeout=httpx2.Timeout(CALL_S, connect=CONNECT_S)) as http, \
@@ -50,10 +71,9 @@ async def call(tool, args):
             e = e.exceptions[0]
         raise ToolError(f"{audio.site(c.TOOLS_MCP_URL)}: {type(e).__name__}") from e
     text = "\n".join(getattr(x, "text", "") for x in r.content)
-    m = re.search(r"Risposta per l'utente(?: \([^)]*\))?: *(\S.*)", text, re.S)
-    if r.is_error or not m:
-        raise ToolError(" ".join(text.split())[:200] or "risposta vuota")
-    return " ".join(m[1].split())
+    if r.is_error:
+        raise ToolError(" ".join(text.split())[:200] or "errore senza spiegazione")
+    return said(text)
 
 
 def wanted(text):
@@ -99,19 +119,20 @@ def songs():
 
 
 def find(echo, text):
-    """(tool, argomenti, titolo chiesto) se il bridge può chiamare il tool da solo, None se deve pensarci l'agente."""
+    """Il tool che il bridge può chiamare da solo, None se deve pensarci l'agente."""
     s = quick.command(text) if c.TOOLS_MCP_URL else None
     if not s:
         return None
     way = "successivo" if NEXT.fullmatch(s) else "precedente" if BACK.fullmatch(s) else ""
     if way:
         now = echo.music.status()                                 # senza musica "avanti" può voler dire altro
-        return ("musica_controlla", {"azione": way}, "") if now["state"] != "idle" and not now.get("live") else None
+        return Direct("musica_controlla", {"azione": way}, quiet=True) if now["state"] != "idle" and not now.get("live") else None
     what = wanted(text)
     song = songs().known(what)
     if not song:
         return None
-    return "musica_riproduci", {"richiesta": f"{song['title']} {song['artist']}".strip(), "echo": echo.name}, what
+    return Direct("musica_riproduci", {"richiesta": f"{song['title']} {song['artist']}".strip(), "echo": echo.name},
+                  forget=lambda: songs().forget(what))
 
 
 def after(echo, text, before, shortcut):

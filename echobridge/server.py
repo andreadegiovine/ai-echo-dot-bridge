@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from wyoming.client import AsyncClient
 from wyoming.info import Describe, Info
 
-from . import audio, config as c
+from . import actions, audio, config as c
 from .hub import Hub
 from .music import track_info
 from .planner import NotFound, number
@@ -421,6 +421,7 @@ def build(hub: Hub):
     rest("/api/music", op_music, default_get="status")
     rest("/api/volume", op_volume)
     rest("/api/night", op_night, default_get="status")
+    rest("/api/tools", actions.report)
 
     app = mcp.streamable_http_app(
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False), host=c.HTTP_HOST)

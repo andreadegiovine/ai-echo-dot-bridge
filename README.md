@@ -268,6 +268,20 @@ l'indirizzo del suo server MCP (e in `TOOLS_MCP_KEY` la chiave, se la vuole), il
 - Con altri server MCP i due tool devono avere questi nomi, gli argomenti `richiesta` ed `echo`, e `azione` (`successivo`, `precedente`). La
   risposta deve contenere `Risposta per l'utente:` seguito da cosa dire: senza, vale come un errore e ci pensa l'agente.
 
+**Luci, prese, clima e scene.** Se il server MCP racconta al bridge quali tool usa l'agente
+([`/api/tools`](REQUESTS.md#tool-usati)), il bridge impara anche le azioni di casa: quando la stessa frase, sullo stesso Echo, ha
+portato **3 volte allo stesso identico comando** di `hass_esegui_servizio`, dalla quarta lo esegue lui e dice "Ok.".
+
+- **Impara solo** `light`, `switch`, `input_boolean`, `fan`, `humidifier`, `climate` e `scene`, un dispositivo alla volta.
+- **Mai** serrature, allarmi, porte, cancelli, garage, gas, caldaia (anche se sono un interruttore con quel nome), tapparelle, script,
+  "inverti", e niente che chieda conferma.
+- **Restano all'agente** le frasi che non vogliono dire sempre la stessa cosa: "alza", "di più", "spegni tutto", "le luci", "quella",
+  "anche", "tra 10 minuti"; e le domande, perché la risposta cambia.
+- **Se ha imparato male:** di' "no" entro 30 secondi. Dimentica anche se il tool dà errore, se il dispositivo non risponde (in tutti e
+  due i casi la richiesta passa subito all'agente) e dopo 60 giorni che non lo chiedi.
+- **Se cambi casa o nomi** in Home Assistant: cancella `STATE_DIR/azioni-imparate.json` e riavvia `echo-bridge`. Per spegnerlo:
+  `LEARN_ACTIONS=0`. Nel log: `azione imparata`, `azione dimenticata`, `hass_esegui_servizio senza l'agente`.
+
 ### A5. Autotest del container (ancora senza Echo)
 
 ```bash

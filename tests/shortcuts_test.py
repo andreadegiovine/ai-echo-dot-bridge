@@ -36,17 +36,21 @@ def ask(e, text, plays=None, artist="Coro", live=False):
     if plays:
         e.play(plays, artist, live)
     sc.after(e, text, before, bool(found))
-    return found
+    return plain(found)
 
 
-NEXT, BACK = ("musica_controlla", {"azione": "successivo"}, ""), ("musica_controlla", {"azione": "precedente"}, "")
+def plain(d):
+    return d and (d.tool, d.args, d.quiet)
+
+
+NEXT, BACK = ("musica_controlla", {"azione": "successivo"}, True), ("musica_controlla", {"azione": "precedente"}, True)
 for text in ("avanti", "Prossima.", "vai avanti!", "prossima canzone", "canzone successiva", "vai alla prossima canzone", "salta", "salta questa canzone", "passa al prossimo brano", "avanti per favore"):
-    check(sc.find(Echo(), text), NEXT, text)
+    check(plain(sc.find(Echo(), text)), NEXT, text)
 for text in ("indietro", "Vai indietro.", "canzone precedente", "torna indietro", "torna alla canzone precedente"):
-    check(sc.find(Echo(), text), BACK, text)
+    check(plain(sc.find(Echo(), text)), BACK, text)
 for text in ("vai avanti di 30 secondi", "avanti e alza il volume", "salta la cena", "stop", "", "accendi la luce", "che ore sono", "ninna nanna", "vai avanti con la storia"):
-    check(sc.find(Echo(), text), None, text)
-check((sc.find(Echo("idle"), "avanti"), sc.find(Echo(live=True), "avanti"), sc.find(Echo("paused"), "avanti")), (None, None, NEXT), "avanti solo se c'è una coda")
+    check(plain(sc.find(Echo(), text)), None, text)
+check((sc.find(Echo("idle"), "avanti"), sc.find(Echo(live=True), "avanti"), plain(sc.find(Echo("paused"), "avanti"))), (None, None, NEXT), "avanti solo se c'è una coda")
 for text, want in {
     "Metti Ninna Nanna.": "ninna nanna", "riproduci ninna nanna": "ninna nanna", "Musica ninna nanna": "ninna nanna", "metti la canzone Volare": "volare", "fammi sentire Volare per favore": "volare",
     **dict.fromkeys(("metti ninna nanna e spegni la luce", "metti un'altra", "metti quella di prima", "metti la radio", "metti radio subasio", "metti solo ninna nanna", "metti un timer di 5 minuti",
@@ -55,7 +59,7 @@ for text, want in {
     check(sc.wanted(text), want, text)
 
 e = Echo()
-GO = ("musica_riproduci", {"richiesta": "Ninna Nanna Coro", "echo": "Cucina"}, "ninna nanna")
+GO = ("musica_riproduci", {"richiesta": "Ninna Nanna Coro", "echo": "Cucina"}, False)
 check([ask(e, "metti ninna nanna", "Ninna Nanna"), ask(e, "riproduci ninna nanna", "Ninna Nanna")], [None, None], "le prime due volte ci pensa l'agente")
 check(ask(e, "Musica, ninna nanna!", "Ninna Nanna"), GO, "dalla terza no, comunque la chiedi")
 sc._songs = None

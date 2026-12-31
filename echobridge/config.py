@@ -50,6 +50,7 @@ STT_CONFIDENCE = env("STT_CONFIDENCE", 0.82, float)    # sotto questa sicurezza 
 STT_LANG = env("STT_LANG", "it")
 TOOLS_MCP_URL = env("TOOLS_MCP_URL", "")             # server MCP dell'agente: "avanti", "indietro" e le canzoni solite senza passare da lui
 TOOLS_MCP_KEY = env("TOOLS_MCP_KEY", "")
+LEARN_ACTIONS = flag("LEARN_ACTIONS", True)          # impara anche luci, prese, clima e scene (con TOOLS_MCP_URL, vedi actions.py)
 LEARN_PHRASES = flag("LEARN_PHRASES", True)          # impara le frasi dette spesso, per capire quelle dette male (solo STT=cohere)
 TTS_URI = env("TTS_URI", "tcp://127.0.0.1:10200")
 TTS_VOICE = env("TTS_VOICE", "it_IT-paola-medium")

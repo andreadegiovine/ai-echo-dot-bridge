@@ -14,6 +14,7 @@ Per l'installazione e il funzionamento generale vedi il [README](README.md).
 - [Musica: `/api/music`](#musica)
 - [Volume: `/api/volume`](#volume)
 - [Modalità notte: `/api/night`](#modalità-notte)
+- [Tool usati dall'agente: `POST /api/tools`](#tool-usati)
 - [Strumenti MCP: `POST /mcp`](#strumenti-mcp)
 - [Audio per l'Echo: `GET /audio/…`](#audio-per-lecho)
 - [Eventi che il bridge manda al webhook](#eventi-che-il-bridge-manda-al-webhook)
@@ -467,6 +468,33 @@ await bridge("/api/night", {"action": "off", "echo": "Echo Cucina"})     # stase
 - **Fine della modalità:** "non disturbare" si spegne e il volume torna a quello di prima.
 - **Override:** `on` e `off` valgono fino al prossimo cambio di fascia, poi torna automatica. Un riavvio del bridge
   annulla l'override.
+
+---
+
+## Tool usati
+
+**Descrizione.** Il server MCP dell'agente racconta al bridge quali tool ha appena usato, così il bridge impara le azioni di casa ripetute
+([README](README.md#risposte-immediate-senza-lagente)). Si manda una richiesta per ogni tool, appena finisce, senza aspettare la risposta e
+ignorando gli errori: se il bridge è spento il tool non deve accorgersene.
+
+**Endpoint.** `POST /api/tools`
+
+| Campo | Tipo | |
+|---|---|---|
+| `tool` | testo | nome del tool, obbligatorio |
+| `ok` | sì/no | `false` se è finito con un errore, anche previsto |
+| `read_only` | sì/no | `true` se legge soltanto: non impedisce di imparare |
+| `args` | oggetto | solo per `hass_esegui_servizio`: `dominio`, `servizio`, `entity_id`, `dati`, `codice_conferma` |
+| `result` | testo | solo per `hass_esegui_servizio`: l'inizio della risposta (`Eseguito light.turn_on su …`) |
+
+Degli altri tool **non** vanno mandati argomenti e risultato: basta il nome, perché una richiesta che ha fatto anche altro non si impara.
+
+**Risposta.** `{"noted": true}`, oppure `false` se nessun Echo aspetta l'agente (o più di uno: non si sa di chi è).
+
+```python
+await bridge("/api/tools", {"tool": "hass_esegui_servizio", "ok": True, "read_only": False, "result": "Eseguito light.turn_on su light.cucina",
+                            "args": {"dominio": "light", "servizio": "turn_on", "entity_id": "light.cucina"}})
+```
 
 ---
 

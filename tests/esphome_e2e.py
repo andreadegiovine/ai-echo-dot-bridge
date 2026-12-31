@@ -1276,6 +1276,45 @@ async def phase_t():
         shutil.rmtree(s.dir, ignore_errors=True)
 
 
+async def phase_u():
+    print("== U. un'azione di casa sempre uguale: la impara dai tool usati dall'agente e poi la esegue il bridge")
+    import uvicorn
+    from mcp.server.mcpserver import MCPServer
+    s, calls = Setup(17071, 18600, False), []; blog, fakes = (lambda: read(s.bridge_log)), (lambda: read(s.fakes_log))
+    tools, agent, DONE = MCPServer("finto"), (lambda: fakes().count("llm: messages")), "Eseguito light.turn_on su light.cucina\nStato attuale:\n- light.cucina: on"
+
+    @tools.tool()
+    async def hass_esegui_servizio(dominio: str = "", servizio: str = "", entity_id: str = "") -> str:
+        calls.append(f"{dominio}.{servizio} {entity_id}")
+        return DONE
+    web = uvicorn.Server(uvicorn.Config(tools.streamable_http_app(streamable_http_path="/"), port=18610, log_level="error"))
+    serving = asyncio.create_task(web.serve())
+    used = [{"tool": "hass_cerca_entita", "ok": True, "read_only": True},
+            {"tool": "hass_esegui_servizio", "ok": True, "read_only": False, "args": {"dominio": "light", "servizio": "turn_on", "entity_id": "light.cucina"}, "result": DONE}]
+    try:
+        s.start_fakes(slow=2, FAKE_HEARD="Alexa, accendi la luce in cucina."); s.start_echo(); await asyncio.sleep(1.5)
+        s.start_bridge(FOLLOWUP="0", STT_EARLY="0", TOOLS_MCP_URL="http://127.0.0.1:18610/")
+        check(await wait_for(lambda: "collegato a" in blog(), 25), "collegato"); await asyncio.sleep(1)
+        for n in range(1, 5):
+            a = agent(); s.wake()
+            check(await wait_for(lambda: blog().count("hai detto") == n, 25), f"richiesta {n}")
+            if n < 4:
+                await wait_for(lambda: agent() > a, 10)
+                got = [await asyncio.to_thread(http_json, s.http_port, "/api/tools", u) for u in used]
+                check(got == [{"noted": True}] * 2, f"il server MCP racconta i tool usati: {got}")
+            await asyncio.sleep(5)
+            check(("azione imparata" in blog()) == (n >= 3), "imparata alla terza" if n >= 3 else "non ancora imparata")
+        check(calls == ["light.turn_on light.cucina"] and agent() == 3, f"la quarta la esegue il bridge, senza l'agente: {calls}, {agent()}")
+        check("tts: 'Ok.'" in fakes(), "e dice ok")
+        check((await asyncio.to_thread(http_json, s.http_port, "/api/tools", used[1])) == {"noted": False}, "senza una richiesta in corso non annota niente")
+        check("Traceback" not in blog(), "nessun errore nel log")
+    finally:
+        s.close(); web.should_exit = True; await serving
+        if FAILED:
+            print("--- bridge ---\n" + blog()[-4500:] + "\n--- fakes ---\n" + fakes()[-2000:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
 async def phase_p():
     print("== P. un timer suona sopra la musica: si abbassa subito, e risale quando smette")
     src = MuteSource(18328); s = Setup(17005, 18206, False); music = os.path.join(s.dir, "music.raw")
@@ -1448,6 +1487,7 @@ async def main():
     await phase_r()
     await phase_s()
     await phase_t()
+    await phase_u()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 
