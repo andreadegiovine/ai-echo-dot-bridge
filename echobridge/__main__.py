@@ -14,6 +14,7 @@ from .wyoming_echo import WyomingEcho
 async def main():
     logging.basicConfig(level=c.LOG_LEVEL, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("aioesphomeapi").setLevel(logging.WARNING)
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)          # a ogni richiesta scrive l'URL intero, chiavi comprese
     log = logging.getLogger("echo-bridge")
     if not c.ECHOS:

@@ -23,17 +23,32 @@ def key(text):
     return re.sub(r"[\W_]", "", re.sub(r"\d{1,12}", lambda m: num2words(int(m.group()), lang="it"), text.lower()))
 
 
+def load(path, good):
+    """Quello che si è imparato; vuoto se il file non c'è o è rovinato."""
+    try:
+        with open(path) as f:
+            return {k: v for k, v in json.load(f).items() if good(v)}
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        log.warning("%s non leggibile, ricomincio da capo: %s", os.path.basename(path), e)
+    return {}
+
+
+def save(path, items):
+    try:
+        os.makedirs(c.STATE_DIR, mode=0o700, exist_ok=True)
+        with open(path + ".tmp", "w", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+            json.dump(items, f, ensure_ascii=False, indent=1)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        log.warning("%s non salvato: %s", os.path.basename(path), e)
+
+
 class Phrases:
     def __init__(self):
         self.path = os.path.join(c.STATE_DIR, "frasi-imparate.json")
-        self.items = {}
-        try:
-            with open(self.path) as f:
-                self.items = {k: v for k, v in json.load(f).items() if isinstance(v["text"], str) and v["times"] + v["last"] > 0}
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
-            log.warning("frasi imparate non leggibili, ricomincio da capo: %s", e)
+        self.items = load(self.path, lambda v: isinstance(v["text"], str) and v["times"] + v["last"] > 0)
 
     def heard(self, text):
         """Una richiesta capita bene. Le parole singole no ("stop", "grazie"): sono troppo facili da confondere."""
@@ -47,7 +62,7 @@ class Phrases:
             log.info("frase di casa imparata: %r", text)
         kept = sorted((x for x in self.items.items() if x[1]["last"] > now - KEEP_S), key=lambda x: (x[1]["times"] >= USUAL, x[1]["last"]))
         self.items = dict(kept[-MOST:])
-        self._save()
+        save(self.path, self.items)
 
     def usual(self):
         """Quelle dette più spesso."""
@@ -55,15 +70,6 @@ class Phrases:
             return []
         good = [v for v in self.items.values() if v["times"] >= USUAL and v["last"] > time.time() - KEEP_S]
         return [v["text"] for v in sorted(good, key=lambda v: (-v["times"], -v["last"]))[:SENT]]
-
-    def _save(self):
-        try:
-            os.makedirs(c.STATE_DIR, mode=0o700, exist_ok=True)
-            with open(self.path + ".tmp", "w", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
-                json.dump(self.items, f, ensure_ascii=False, indent=1)
-            os.replace(self.path + ".tmp", self.path)
-        except OSError as e:
-            log.warning("frasi imparate non salvate: %s", e)
 
 
 _house = None

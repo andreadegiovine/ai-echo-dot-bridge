@@ -16,6 +16,8 @@ musica = ninna nanna | la ninna nanna | jingle bells | zecchino d'oro | lo zecch
 # --- Ora, data, meteo ---------------------------------------------------------------------------------------------------
 che ora è
 che ore sono
+orario
+data
 che giorno è [oggi|domani]
 quanti ne abbiamo oggi
 che tempo fa [oggi|domani|fuori]
@@ -53,7 +55,8 @@ le finestre sono (chiuse|aperte)
 
 # --- Timer, sveglie, promemoria -----------------------------------------------------------------------------------------
 [metti|imposta] un timer
-[metti|imposta] [un] timer (di|da) {numero} (minuti|secondi|ore)
+[metti|imposta] [un] timer [di|da] {numero} (minuti|secondi|ore)
+timer stop
 [metti|imposta] un timer di (un minuto|un'ora|mezz'ora)
 quanto manca [al timer]
 (annulla|cancella|ferma) (il timer|tutti i timer|la sveglia|tutte le sveglie|il promemoria)
@@ -74,14 +77,15 @@ continua
 avanti
 indietro
 ripeti
+prossima
 [canzone] successiva
 [canzone] precedente
 metti (musica|un po' di musica|la radio|musica rilassante)
 (ferma|spegni|metti in pausa) la musica
 che canzone è [questa]
 chi canta [questa canzone]
-(riproduci|metti|fammi sentire) {musica}
-(alza|abbassa) [il] volume [di {numero}]
+(riproduci|metti|musica|fammi sentire) {musica}
+(alza|abbassa|aumenta) [il] volume [di {numero}]
 vai (avanti|indietro)
 [vai alla] (prossima canzone|canzone successiva|canzone precedente)
 [metti] [il] volume [a|al] {numero}

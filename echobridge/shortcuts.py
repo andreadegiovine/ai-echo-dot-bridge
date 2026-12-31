@@ -1,0 +1,142 @@
+"""Scorciatoie per la musica: "avanti", "indietro" e le canzoni che chiedete spesso, chiamando il tool dell'agente senza passare da lui.
+
+Funziona se TOOLS_MCP_URL è l'indirizzo del server MCP che usa l'agente, con i tool musica_controlla e musica_riproduci. Una canzone la prima
+volta la cerca sempre l'agente: quando la stessa richiesta ha fatto partire lo stesso brano due volte, dalla terza ci pensa il bridge. Se il
+tool non risponde o dà errore, la richiesta va all'agente come sempre."""
+import asyncio
+import logging
+import os
+import re
+import time
+
+import httpx2
+from mcp.client import Client
+from mcp.client.streamable_http import streamable_http_client
+
+from . import audio, config as c, phrases, quick
+
+log = logging.getLogger("bridge")
+CONNECT_S, CALL_S = 3, 60                                         # un server spento non deve far aspettare; cercare un brano può richiedere tempo
+SAME = 2                                                          # quante volte lo stesso brano prima di fare da soli
+KEEP_S, MOST = 60 * 86400, 200
+REGRET_S = 30                                                     # "no", "stop" o un'altra canzone entro questo tempo: non era quella
+
+SONG = r"(?:canzone|brano|traccia|pezzo)"
+NEXT = re.compile(rf"(?:(?:vai |passa |manda |metti )?(?:avanti|(?:alla |al |la |il )?(?:prossim[ao]|successiv[ao])(?: {SONG})?"
+                  rf"|(?:alla |al |la |il |l' )?{SONG} (?:prossim[ao]|successiv[ao]|dopo))|(?:salta|cambia)(?: (?:la |il |questa |questo )?{SONG})?)")
+BACK = re.compile(rf"(?:(?:vai |torna |manda |metti )?(?:indietro|(?:alla |al |la |il )?precedente(?: {SONG})?"
+                  rf"|(?:alla |al |la |il )?{SONG} (?:precedente|di prima)))")
+PLAY = re.compile(rf"(?:(?:metti|riproduci|suona|avvia|fai partire)(?:mi)?|(?:fammi|fai|facci) (?:sentire|ascoltare)|musica|canzone|voglio (?:sentire|ascoltare))"
+                  rf" (?:(?:la|il|una|un) (?:{SONG}|musica) )?(?P<what>.+)")
+# non è solo un titolo: c'è dell'altro da fare, o dipende da cosa si è detto prima
+MORE = re.compile(r"\b(?:e|ed|poi|ma|tra|fra|dopo|prima|quando|finche|alle|solo|soltanto|volta|volte|ripeti|continuo|altr[aoie]|stess[aoie]|quest[aoie]|quell[aoie]"
+                  r"|radio|podcast|volume|timer|minut[oi]|or[ae]|second[oi])\b")
+
+
+class ToolError(Exception):
+    pass
+
+
+async def call(tool, args):
+    """La frase da dire che c'è nella risposta del tool ("Risposta per l'utente (…): Ecco Volare."). Se non c'è non è andata bene: il server
+    MCP restituisce gli errori come testo normale ("Nessun brano trovato…"), scritti per l'agente."""
+    headers = {"Authorization": f"Bearer {c.TOOLS_MCP_KEY}"} if c.TOOLS_MCP_KEY else {}
+    try:
+        async with asyncio.timeout(CALL_S), httpx2.AsyncClient(headers=headers, trust_env=False, timeout=httpx2.Timeout(CALL_S, connect=CONNECT_S)) as http, \
+                Client(streamable_http_client(c.TOOLS_MCP_URL, http_client=http)) as mcp:
+            r = await mcp.call_tool(tool, args)
+    except Exception as e:                                        # noqa: BLE001 - qualunque cosa sia, ci pensa l'agente
+        while isinstance(e, ExceptionGroup):
+            e = e.exceptions[0]
+        raise ToolError(f"{audio.site(c.TOOLS_MCP_URL)}: {type(e).__name__}") from e
+    text = "\n".join(getattr(x, "text", "") for x in r.content)
+    m = re.search(r"Risposta per l'utente(?: \([^)]*\))?: *(\S.*)", text, re.S)
+    if r.is_error or not m:
+        raise ToolError(" ".join(text.split())[:200] or "risposta vuota")
+    return " ".join(m[1].split())
+
+
+def wanted(text):
+    """Il titolo chiesto: "Metti Ninna Nanna" -> "ninna nanna"; "" se non è (solo) la richiesta di una canzone."""
+    m = PLAY.fullmatch(quick.command(text) or "")
+    return m["what"] if m and not MORE.search(m["what"]) else ""
+
+
+class Songs:
+    """Titolo chiesto -> brano partito, in STATE_DIR/canzoni-imparate.json."""
+
+    def __init__(self):
+        self.path = os.path.join(c.STATE_DIR, "canzoni-imparate.json")
+        self.items = phrases.load(self.path, lambda v: isinstance(v["title"], str) and isinstance(v["artist"], str) and v["times"] + v["last"] > 0)
+
+    def started(self, what, title, artist):
+        k, now, old = phrases.key(what), int(time.time()), self.items.get(phrases.key(what))
+        same = old and (old["title"], old["artist"]) == (title, artist)
+        self.items[k] = {"title": title, "artist": artist, "times": old["times"] + 1 if same else 1, "last": now}
+        if self.items[k]["times"] == SAME:
+            log.info("canzone imparata: %r è \"%s\"", what, title)
+        kept = sorted((x for x in self.items.items() if x[1]["last"] > now - KEEP_S), key=lambda x: x[1]["last"])
+        self.items = dict(kept[-MOST:])
+        phrases.save(self.path, self.items)
+
+    def known(self, what):
+        v = self.items.get(phrases.key(what)) if what else None
+        return v if v and v["times"] >= SAME and v["last"] > time.time() - KEEP_S else None
+
+    def forget(self, what):
+        if self.items.pop(phrases.key(what), None):
+            log.info("canzone dimenticata: %r, la prossima volta la cerca l'agente", what)
+            phrases.save(self.path, self.items)
+
+
+_songs = None
+
+
+def songs():
+    global _songs
+    _songs = _songs or Songs()
+    return _songs
+
+
+def find(echo, text):
+    """(tool, argomenti, titolo chiesto) se il bridge può chiamare il tool da solo, None se deve pensarci l'agente."""
+    s = quick.command(text) if c.TOOLS_MCP_URL else None
+    if not s:
+        return None
+    way = "successivo" if NEXT.fullmatch(s) else "precedente" if BACK.fullmatch(s) else ""
+    if way:
+        now = echo.music.status()                                 # senza musica "avanti" può voler dire altro
+        return ("musica_controlla", {"azione": way}, "") if now["state"] != "idle" and not now.get("live") else None
+    what = wanted(text)
+    song = songs().known(what)
+    if not song:
+        return None
+    return "musica_riproduci", {"richiesta": f"{song['title']} {song['artist']}".strip(), "echo": echo.name}, what
+
+
+def after(echo, text, before, shortcut):
+    """Dopo una richiesta: impara che brano è partito. before: la sessione della musica di prima; shortcut: se ha fatto da solo."""
+    what, s = wanted(text) if c.TOOLS_MCP_URL else "", echo.music.session
+    if not what:
+        return
+    if s is None or s is before:                                  # non è partito niente, non su questo Echo
+        if shortcut:
+            songs().forget(what)
+        return
+    if s.get("live"):                                             # una radio: non è un brano
+        return
+    song = songs().known(what)
+    if shortcut and song and song["title"] != s["title"]:         # la ricerca ora trova altro
+        songs().forget(what)
+        return
+    songs().started(what, s["title"], s.get("artist") or "")
+    echo.just_played = (what, time.monotonic()) if shortcut else None
+
+
+def regret(echo, text, stop):
+    """Subito dopo una canzone partita da sola dici "no", "stop" o ne chiedi un'altra: non era quella."""
+    just, echo.just_played = echo.just_played, None
+    if just and time.monotonic() - just[1] < REGRET_S:
+        other = wanted(text)
+        if stop or re.match(r"(?:no|non)\b", text.strip().lower()) or other and phrases.key(other) != phrases.key(just[0]):
+            songs().forget(just[0])

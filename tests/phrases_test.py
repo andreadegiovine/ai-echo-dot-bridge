@@ -38,7 +38,7 @@ with mock.patch.object(phrases.time, "time", lambda now=phrases.time.time(): now
     check(len(p.items) == 1, "e spariscono dal file")
 q = phrases.Phrases.__new__(phrases.Phrases)
 q.path, q.items = PATH, {}
-with mock.patch.object(q, "_save"):
+with mock.patch.object(phrases, "save"):
     for i in range(50):
         q.heard(f"accendi la luce {i}"), q.heard(f"accendi la luce {i}")
     for i in range(400):

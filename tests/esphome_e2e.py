@@ -1219,6 +1219,63 @@ async def phase_s():
         shutil.rmtree(s.dir, ignore_errors=True)
 
 
+async def phase_t():
+    print("== T. canzoni solite, avanti e indietro: il bridge chiama il tool, senza l'agente")
+    import uvicorn
+    from mcp.server.mcpserver import MCPServer
+    src = MuteSource(18570); s = Setup(17061, 18580, False); music, calls = os.path.join(s.dir, "music.raw"), []
+    blog, fakes = (lambda: read(s.bridge_log)), (lambda: read(s.fakes_log))
+    post = lambda path, body=None: asyncio.to_thread(http_json, s.http_port, path, body)
+    play = lambda title: post("/api/music", {"url": src.url + "breve/song.webm", "title": title, "artist": "Coro"})
+    tools, agent = MCPServer("finto"), lambda: fakes().count("llm: messages")
+
+    @tools.tool()
+    async def musica_riproduci(richiesta: str, echo: str = "") -> str:
+        calls.append((richiesta, echo)); await play("Ninna Nanna")
+        return "Avviata\nRisposta per l'utente (dilla così, senza aggiungere altro): Ecco Ninna Nanna di Coro."
+
+    @tools.tool()
+    async def musica_controlla(azione: str) -> str:
+        calls.append(azione)
+        if azione == "precedente":
+            return "Non c'è un brano precedente."
+        await play("Volare")
+        return "Ora: Volare\nRisposta per l'utente (dilla così, senza aggiungere altro): Passo al prossimo brano: Volare."
+    web = uvicorn.Server(uvicorn.Config(tools.streamable_http_app(streamable_http_path="/"), port=18590, log_level="error"))
+    serving = asyncio.create_task(web.serve())
+
+    async def ask(text, agent_plays=""):
+        """(cosa ha detto, quante volte ha chiesto all'agente)"""
+        n, m, a = blog().count("hai detto"), fakes().count("tts:"), agent()
+        s.wake(); check(await wait_for(lambda: blog().count("hai detto") > n, 25), f"\"{text}\"")
+        if agent_plays:
+            await wait_for(lambda: agent() > a, 10); await play(agent_plays)
+        await asyncio.sleep(6)
+        return " ".join(x for x in fakes().splitlines() if x.startswith("tts:") and "tts: 'Ecco" in x or "prossimo brano" in x), agent() - a
+    said = ("metti Ninna Nanna.", "Riproduci ninna nanna!", "Musica ninna nanna.", "Avanti!", "Vai indietro.")
+    try:
+        s.start_fakes(slow=2, FAKE_HEARD="|".join("Alexa, " + x for x in said))
+        s.start_echo(extra=("-z", "17062"), env={"HASSMIC_MUSIC": music, "HASSMIC_OUTPUT_LATENCY_MS": "0"}); await asyncio.sleep(1.5)
+        s.start_bridge(FOLLOWUP="0", STT_EARLY="0", SENDSPIN_ECHO_PORT="17062", SENDSPIN_SERVER_PORT="18943", TOOLS_MCP_URL="http://127.0.0.1:18590/")
+        check(await wait_for(lambda: "lettore Sendspin abbinato" in blog(), 25), "collegato"); await asyncio.sleep(3)
+        check((await ask(said[0], "Ninna Nanna"))[1] == 1 and "canzone imparata" not in blog(), "la prima volta ci pensa l'agente")
+        check((await ask(said[1], "Ninna Nanna"))[1] == 1 and "canzone imparata: 'ninna nanna'" in blog(), "la seconda anche, e il bridge la impara")
+        r = await ask(said[2])
+        check(calls == [("Ninna Nanna Coro", (await post("/api/music"))["echo"])] and r[1] == 0 and "Ecco Ninna Nanna di Coro." in r[0], f"la terza la fa partire il bridge: {calls} {r}")
+        check((await post("/api/music"))["state"] == "playing", "e suona")
+        r = await ask(said[3])
+        check(calls[1:] == ["successivo"] and r[1] == 0 and "prossimo brano" not in r[0], f"avanti, senza parlare: {calls[1:]} {r}")
+        check((m := await post("/api/music"))["title"] == "Volare" and m["state"] == "playing", "suona il brano dopo")
+        r = await ask(said[4]); check(calls[2:] == ["precedente"] and r[1] == 1, f"il tool dice di no: ci pensa l'agente {calls[2:]} {r}")
+        check("Traceback" not in blog() and "errore in sottofondo" not in blog(), "nessun errore nel log")
+        check(":18590" not in blog(), "nel log non c'è l'indirizzo del server MCP")
+    finally:
+        s.close(); src.close(); web.should_exit = True; await serving
+        if FAILED:
+            print("--- bridge ---\n" + blog()[-4500:] + "\n--- fakes ---\n" + fakes()[-2000:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
 async def phase_p():
     print("== P. un timer suona sopra la musica: si abbassa subito, e risale quando smette")
     src = MuteSource(18328); s = Setup(17005, 18206, False); music = os.path.join(s.dir, "music.raw")
@@ -1390,6 +1447,7 @@ async def main():
     await phase_q()
     await phase_r()
     await phase_s()
+    await phase_t()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 

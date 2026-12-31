@@ -82,9 +82,9 @@ def spell(secs):
 # ---------------------------------------------------------------- ora e data
 
 ASK = r"(?:(?:mi )?(?:sai|sapresti)(?: dire| dirmi)? |(?:mi )?(?:dici|dire|dirmi|dimmi) )?"
-TIME = re.compile(ASK + r"(?:che or[ae] (?:e|sono|si e fatta|abbiamo)|l' ora(?: esatta)?|l' orario)")
+TIME = re.compile(ASK + r"(?:che or[ae] (?:e|sono|si e fatta|abbiamo)|l' ora(?: esatta)?|(?:l' )?orario)")
 DATE = re.compile(ASK + r"(?:(?:che|quale) (?:giorno|data)(?: della settimana)? (?:e|sara|era)(?: (oggi|domani|dopodomani|ieri))?"
-                        r"|(?:oggi )?quanti ne abbiamo(?: oggi)?|oggi che (?:giorno|data) e|la data(?: di oggi)?)")
+                        r"|(?:oggi )?quanti ne abbiamo(?: oggi)?|oggi che (?:giorno|data) e|(?:la )?data(?: di oggi)?)")
 YEAR = re.compile(ASK + r"(?:in )?che anno (?:siamo|e)")
 
 
@@ -169,7 +169,7 @@ def timers(s, p, said=None):
             out = left(p, found[0])
             return (f"Al {timer_name(found[0])} {out}." if found[0]["name"] else f"{out[0].upper()}{out[1:]}.")
         return f"Hai {len(found)} timer: " + "; ".join(f"{timer_name(t)}, {left(p, t)}" for t in found) + "." if found else None
-    if m := CANCEL.fullmatch(s):
+    if m := CANCEL.fullmatch("ferma il timer" if s in ("timer stop", "stop timer", "stop al timer") else s):
         if not p.s["timers"]:
             return "Non c'è nessun timer in corso." if not m["ref"] else None
         if (m["all"] or m["many"]) and not m["ref"]:

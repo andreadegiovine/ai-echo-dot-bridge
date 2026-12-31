@@ -245,6 +245,7 @@ I comandi più semplici li esegue il bridge da solo, così la risposta parte app
 | timer | "timer di 10 minuti per la pasta", "quanto manca?", "annulla il timer della pasta", "annulla tutti i timer" |
 | volume | "volume a 5" (da 0 a 10, oltre è una percentuale), "alza il volume", "più piano", "a quanto è il volume" |
 | musica | "pausa", "riprendi" (senza parlare) |
+| con `TOOLS_MCP_URL` | "avanti", "indietro", "prossima canzone" (senza parlare); "metti ninna nanna", se la chiedete spesso |
 
 - Vale solo se **tutta** la frase è uno di questi comandi. "Che ore sono a Tokyo", "timer di 10 minuti e spegni la luce" o "annulla
   il timer" quando ce ne sono due vanno all'agente, come sveglie, brani e tutto il resto. Ci va anche la risposta a una sua domanda.
@@ -252,6 +253,20 @@ I comandi più semplici li esegue il bridge da solo, così la risposta parte app
   Non sa però che hai fatto la domanda, perché non gli arriva.
 - L'ora è quella del container, nel fuso di `TIMEZONE`.
 - Nel log: `risposta immediata, senza l'agente`. Per mandare tutto all'agente: `QUICK_REPLIES=0`. Solo in modalità ESPHome.
+
+**Avanti, indietro e le canzoni solite.** La coda e la ricerca dei brani sono nei tool dell'agente. Se in `TOOLS_MCP_URL` metti
+l'indirizzo del suo server MCP (e in `TOOLS_MCP_KEY` la chiave, se la vuole), il bridge chiama da solo `musica_controlla` e
+`musica_riproduci`:
+
+- **"Avanti" e "indietro"** solo se c'è una coda: senza musica, o con una radio, vanno all'agente.
+- **Una canzone** la prima volta la cerca sempre l'agente. Quando la stessa richiesta ha fatto partire lo stesso brano due volte, dalla
+  terza ci pensa il bridge. Vale comunque la chiedi: "metti", "riproduci", "musica", "fammi sentire". Se ogni volta parte un brano
+  diverso ("metti musica jazz"), o la frase dice altro ("metti quella di prima", "… e spegni la luce"), resta all'agente.
+- **Se ha imparato male:** di' "no", "stop" o chiedi un'altra canzone entro 30 secondi, e la dimentica. La dimentica anche se il tool dà
+  errore (e la richiesta va subito all'agente) o se trova un brano diverso, e dopo 60 giorni che non la chiedi.
+- L'elenco è in `STATE_DIR/canzoni-imparate.json`. Nel log: `canzone imparata`, `musica_riproduci senza l'agente`, `canzone dimenticata`.
+- Con altri server MCP i due tool devono avere questi nomi, gli argomenti `richiesta` ed `echo`, e `azione` (`successivo`, `precedente`). La
+  risposta deve contenere `Risposta per l'utente:` seguito da cosa dire: senza, vale come un errore e ci pensa l'agente.
 
 ### A5. Autotest del container (ancora senza Echo)
 

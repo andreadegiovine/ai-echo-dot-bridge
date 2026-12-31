@@ -33,7 +33,7 @@ for text, want in {
     "Che ore sono?": "Sono le 15:07.", "che ora è": "Sono le 15:07.", "Mi dici l'ora per favore?": "Sono le 15:07.",
     "Scusa, sai dirmi che ore sono?": "Sono le 15:07.", "Che giorno è oggi?": "Oggi è giovedì 31 dicembre.", "che giorno è": "Oggi è giovedì 31 dicembre.",
     "Che giorno è domani?": "Domani è venerdì 1 gennaio.", "che giorno era ieri": "Ieri era mercoledì 30 dicembre.",
-    "Quanti ne abbiamo oggi?": "Oggi è giovedì 31 dicembre.", "In che anno siamo?": "Siamo nel 2026.",
+    "Orario": "Sono le 15:07.", "Data.": "Oggi è giovedì 31 dicembre.", "Quanti ne abbiamo oggi?": "Oggi è giovedì 31 dicembre.", "In che anno siamo?": "Siamo nel 2026.",
     "Che ore sono a Tokyo?": None, "che giorno è Natale?": None, "a che ora tramonta il sole": None, "che ore sono e che tempo fa": None,
 }.items():
     check(quick.clock(quick.command(text), NOW), want, text)
@@ -78,7 +78,7 @@ for timers, text, want, stay in (
     ([(180, "caffè")], "quanto manca al caffè", "Al timer caffè mancano 3 minuti.", 1),
     ([], "quanto manca al timer", "Non c'è nessun timer in corso.", 0), ([], "quanto manca", None, 0), (ONE, "quanto manca alla lavatrice", None, 1),
     (TWO, "quanto manca alla lavatrice", None, 2), (ONE, "quanto manca a Natale", None, 1),
-    (ONE, "Annulla il timer.", "Timer annullato.", 0), (ONE, "ferma il timer", "Timer annullato.", 0), ([], "annulla il timer", "Non c'è nessun timer in corso.", 0),
+    (ONE, "Annulla il timer.", "Timer annullato.", 0), (ONE, "ferma il timer", "Timer annullato.", 0), (ONE, "Timer, stop!", "Timer annullato.", 0), (TWO, "timer stop", None, 2), ([], "annulla il timer", "Non c'è nessun timer in corso.", 0),
     (TWO, "annulla il timer", None, 2), (TWO, "annulla il timer della pasta", "Timer pasta annullato.", 1), (TWO, "cancella il timer da 30 minuti", "Timer annullato.", 1),
     (TWO, "annulla tutti i timer", "Ho annullato 2 timer.", 0), (TWO, "annulla il timer del forno", None, 2), (TWO, "annulla tutto", None, 2),
     ([(4800, ""), (600, "")], "annulla il timer da un'ora e venti", "Timer annullato.", 1), (TWO, "annulla il timer della pasta e metti la radio", None, 2), (ONE, "annulla la sveglia", None, 1), (ONE, "non annullare il timer", None, 1),
@@ -89,7 +89,7 @@ e = Echo(ONE); e.planner.timer_pause(); check(quick.answer(e, "quanto manca"), "
 for text, want, did in (
     ("Volume a 5", "Volume a 5.", 50), ("metti il volume al cinque", "Volume a 5.", 50), ("alza il volume a 7", "Volume a 7.", 70), ("volume 10", "Volume a 10.", 100),
     ("volume al 35%", "Volume al 35 per cento.", 35), ("volume al 5 per cento", "Volume al 5 per cento.", 5), ("volume a zero", "Volume a 0.", 0), ("volume a uno", "Volume a 1.", 10), ("volume al massimo", "Volume a 10.", 100),
-    ("Alza il volume", "Volume a 5.", 50), ("abbassa un po' il volume", "Volume a 3.", 30), ("alza il volume di 2", "Volume a 6.", 60), ("abbassa la musica", "Volume a 3.", 30),
+    ("Alza il volume", "Volume a 5.", 50), ("Aumenta il volume", "Volume a 5.", 50), ("abbassa un po' il volume", "Volume a 3.", 30), ("alza il volume di 2", "Volume a 6.", 60), ("abbassa la musica", "Volume a 3.", 30),
     ("Più forte!", "Volume a 5.", 50), ("più piano", "Volume a 3.", 30), ("meno forte", "Volume a 3.", 30), ("A quanto è il volume?", "Il volume è a 4.", None),
     ("volume a 500", None, None), ("alza il volume della tv", None, None), ("abbassa le tapparelle", None, None), ("alza", None, None),
     ("volume a 5 e spegni la luce", None, None), ("metti il volume a 5 in camera", None, None), ("alza la luce", None, None),

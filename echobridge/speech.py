@@ -542,7 +542,7 @@ SILENCE = re.compile(
     r"(?:ferma|spegni|stoppa|blocca|interrompi|disattiva|chiudi|togli|annulla|cancella|stop|basta|silenzia|zittisci)(?:l[oa]|ti)?"
     r"(?:\W+(?:con\W+)?(?:il|la|l|lo|i|le|questo|questa|quel|quella)?\W*(?:timer|sveglia|sveglie|suoneria|allarme|promemoria)"
     r"(?:\W+(?:del|della|dello|dell|dei|delle|di|per)\b(?!.*\b(?:e|poi|dopodomani|domani|stasera|(?:lune|marte|mercole|giove|vener)d[iì]|sabato|domenica)\b).{1,30})?)?"
-    r"|basta così|ho (?:sentito|capito)|silenzio|zitt[oa]|smettila)(?:\W+(?:grazie|per favore))?\W*", re.I)
+    r"|(?:il )?timer\W+(?:stop|basta)|basta così|ho (?:sentito|capito)|silenzio|zitt[oa]|smettila)(?:\W+(?:grazie|per favore))?\W*", re.I)
 
 
 def silences(text: str) -> bool:

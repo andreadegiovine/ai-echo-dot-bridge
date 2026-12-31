@@ -24,7 +24,7 @@ import time
 import aioesphomeapi as api
 from aioesphomeapi import VoiceAssistantEventType as Ev
 
-from . import audio, config as c, phrases, quick, speech
+from . import audio, config as c, phrases, quick, shortcuts, speech
 from .music import Music
 from .planner import Planner
 
@@ -455,6 +455,7 @@ class EsphomeEcho:
                 self._send(Ev.VOICE_ASSISTANT_RUN_END)
                 return
             self._send(Ev.VOICE_ASSISTANT_STT_END, {"text": text})
+            shortcuts.regret(self, text, speech.is_stop(text))
             if speech.is_stop(text):
                 await asyncio.sleep(1)                            # se è per la musica o la suoneria l'Echo annulla qui
             if self.rings_for(text):                              # l'agente non può: per lui quel timer è già finito
@@ -478,6 +479,10 @@ class EsphomeEcho:
                 self.followup = None
                 log.info("%s: risposta immediata, senza l'agente", self.name)
                 await self._say(fast, stream, False) if fast else self._end_silent(stream)
+            elif c.TOOLS_MCP_URL and c.QUICK_REPLIES and mine:
+                before = self.music.session
+                await self._reply(ask, stream, shortcuts.find(self, ask))
+                shortcuts.after(self, ask, before, self.alone)
             else:
                 await self._reply(ask, stream)
         except asyncio.CancelledError:
@@ -506,6 +511,8 @@ class EsphomeEcho:
             listener.close()
 
     asker = None                                                  # impronta della voce di chi ha cominciato questo dialogo
+    alone = False                                                 # l'ultima risposta l'ha data un tool, senza l'agente
+    just_played = None                                            # (canzone, quando) se l'ha appena fatta partire senza l'agente
     unsure = None                                                 # (testo, quando) se ha chiesto "Hai detto …?"
 
     def _sure(self, text, ask):
@@ -571,7 +578,28 @@ class EsphomeEcho:
         self._send(Ev.VOICE_ASSISTANT_TTS_END, {"url": self.url(stream.path)})
         self._send(Ev.VOICE_ASSISTANT_RUN_END)
 
-    async def _reply(self, text, stream):
+    async def _pieces(self, messages, direct):
+        """La risposta a pezzi: del tool chiamato direttamente (vedi shortcuts.py), o dell'agente."""
+        self.alone = False
+        if direct:
+            before = self.music.session
+            try:
+                said = await shortcuts.call(*direct[:2])
+                self.alone = True
+                log.info("%s: %s senza l'agente", self.name, direct[0])
+                # a "avanti" risponde già il brano nuovo, come fa Alexa
+                if said and (direct[2] or self.music.session in (None, before)):
+                    yield said
+                return
+            except shortcuts.ToolError as e:
+                log.warning("%s: %s non riuscito, chiedo all'agente: %s", self.name, direct[0], e)
+                if direct[2]:
+                    shortcuts.songs().forget(direct[2])
+        async with contextlib.aclosing(speech.ask_agent(messages, user=self.name, device=self.node or self.label)) as pieces:
+            async for piece in pieces:
+                yield piece
+
+    async def _reply(self, text, stream, direct=None):
         self._send(Ev.VOICE_ASSISTANT_INTENT_START)
         messages = [{"role": "user", "content": text}]
         fu, self.followup = self.followup, None
@@ -606,7 +634,7 @@ class EsphomeEcho:
         stream.on_abandoned = lambda: self._reply_cut(run)
         try:
             try:
-                answer = speech.sentences(speech.ask_agent(messages, user=self.name, device=self.node or self.label))
+                answer = speech.sentences(self._pieces(messages, direct))
                 async with contextlib.aclosing(answer):
                     async for sentence in answer:
                         said.append(sentence)
@@ -632,6 +660,10 @@ class EsphomeEcho:
             self.followup = (text, reply, time.monotonic())
         self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "1" if ask_again else "0"})
         self.reopens = ask_again
+        if self.alone and not reply and not sorry:                    # fatto, senza niente da dire
+            stream.finish()
+            self._send(Ev.VOICE_ASSISTANT_RUN_END)
+            return
         if not stream.started:
             log.warning("%s: l'agente non ha detto niente", self.name)
             stream.finish()
