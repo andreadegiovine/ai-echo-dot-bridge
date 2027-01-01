@@ -24,6 +24,8 @@ from wyoming.event import Event
 from wyoming.info import AsrModel, AsrProgram, Attribution, Describe, Info
 from wyoming.server import AsyncEventHandler, AsyncServer
 
+from . import watchdog
+
 log = logging.getLogger("stt")
 MODEL = "Qwen3-ASR-1.7B-Q8_0.gguf"                               # versione fissata, con controllo sha256
 URL = "https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f/" + MODEL
@@ -95,7 +97,8 @@ class Recognizer:
 
     async def transcribe(self, pcm: bytes) -> str:
         async with self.lock:
-            return await asyncio.to_thread(self._run, pcm)
+            with watchdog.working():
+                return await asyncio.to_thread(self._run, pcm)
 
 
 class Handler(AsyncEventHandler):
@@ -141,6 +144,7 @@ async def main():
     rec = Recognizer(ensure(a.data_dir), a.cpu_threads, a.language, vocab)
     await rec.transcribe(bytes(32000))                           # la prima frase vera parte subito
     log.info("Qwen3-ASR pronto su %s, vocabolario: %s", a.uri, ", ".join(vocab))
+    watchdog.start()
     await AsyncServer.from_uri(a.uri).run(functools.partial(Handler, rec))
 
 

@@ -134,6 +134,8 @@ Lo script:
 
 - installa Python, crea l'utente `echobridge` e il venv in `/opt/echo-bridge` con le librerie sotto;
 - crea tre servizi systemd: `wyoming-whisper`, `wyoming-piper` ed `echo-bridge` (più `wyoming-whisper2` con `STT2`);
+- se uno dei servizi cade, o resta bloccato per più di un minuto, systemd lo riavvia da solo; con la CPU piena il bridge passa prima
+  di STT e TTS, così la musica non si interrompe;
 - al primo avvio scarica il modello Parakeet da GitHub (circa 500 MB) e la voce Piper da Hugging Face, quindi il container deve uscire su internet.
 
 | Libreria | A cosa serve |
@@ -180,6 +182,8 @@ calma e colloquiale dell'originale. Gira tutta sul processore:
   viene generato. Alla fine `install.sh` scrive i valori del tuo processore; se è più lento della voce, le frasi lunghe partono più tardi ma senza interrompersi.
 - **Frasi ripetute.** Quelle brevi ("Fatto.", "Ho acceso la luce del salotto.") dalla seconda volta partono subito: il loro audio resta in
   `/var/lib/echo-bridge/voci/ginevra-frasi`, al massimo 300 frasi. Si può cancellare quando si vuole.
+  Le risposte fisse ("Ok.", "Volume a 5.", "Timer di 10 minuti, da adesso.") le prepara da sola nei primi minuti dopo l'installazione, quando
+  nessuno parla: partono subito già dalla prima volta.
 - **Riserva.** Se il motore non risponde, la frase la dice Serena. Nel log: `journalctl -u wyoming-piper | grep ginevra`.
 - **Stile.** `TTS_STYLE` in `echo-bridge.env` ha gli stessi cursori di [Zonos Voice Studio](https://zyphra.com/zonos3-mini/localplayground),
   per esempio `TTS_STYLE="age=-1 intonation=1 chatty=1.5 calm=1.5"`. Poi `systemctl restart wyoming-piper echo-bridge`.
@@ -265,7 +269,11 @@ I comandi più semplici li esegue il bridge da solo, così la risposta parte app
 l'indirizzo del suo server MCP (e in `TOOLS_MCP_KEY` la chiave, se la vuole), il bridge chiama da solo `musica_controlla` e
 `musica_riproduci`:
 
-- **"Avanti" e "indietro"** solo se c'è una coda: senza musica, o con una radio, vanno all'agente.
+- **"Avanti" e "indietro"** ("vai avanti", "prossima canzone", "cambia canzone", "un'altra canzone") solo se c'è una coda: senza musica, o con
+  una radio, vanno all'agente.
+- **Senza `TOOLS_MCP_URL`** ci pensa l'agente, ma "vai avanti" da solo non gli dice che c'è della musica e può rispondere che non c'è niente
+  da continuare. Se l'Echo sta suonando il bridge gli manda quindi: `Passa alla prossima canzone. (Sta suonando: Volare di Modugno. Se non c'è
+  una coda, metti un brano simile.)`.
 - **Una canzone** la prima volta la cerca sempre l'agente. Quando la stessa richiesta ha fatto partire lo stesso brano due volte, dalla
   terza ci pensa il bridge. Vale comunque la chiedi: "metti", "riproduci", "musica", "fammi sentire". Se ogni volta parte un brano
   diverso ("metti musica jazz"), o la frase dice altro ("metti quella di prima", "… e spegni la luce"), resta all'agente.
@@ -533,11 +541,12 @@ Se sussurri, anche dopo un "Alexa" detto a voce normale, la risposta esce attenu
 default). Il volume impostato sull'Echo non cambia. Nel log compare:
 
 ```
-INFO 192.168.1.50: hai detto: 'spegni la luce' (sussurrato, parlato con tono 3%: risposta a -12 dB)
+INFO Echo: hai detto: 'spegni la luce'
+INFO Echo: sussurrato, sensore dell'Echo: risposta a -12 dB
 ```
 
 - **Chi decide, in modalità ESPHome:** il sensore "Last request whispered" dell'Echo, con il modello originale di
-  Amazon. Nel log: `sussurrato, sensore dell'Echo`. Il modello si scarica una volta da Amazon dalla pagina impostazioni
+  Amazon. Il modello si scarica una volta da Amazon dalla pagina impostazioni
   dell'Echo ("Download from Amazon"): vedi la [guida del progetto](https://github.com/Gamer92000/echo-dot-assist/blob/main/docs/GUIDE.md#whisper-detection).
   Senza quel modello, e in modalità Wyoming, decide la stima del bridge.
 - **La stima del bridge:** misura quanta parte del parlato ha un tono, cioè quanto vibrano le corde vocali. Nel
@@ -655,6 +664,7 @@ Assistant) non compaiono. Se manca, il motivo è nel log: `niente copertina da �
 | Sintomo | Dove guardare |
 |---|---|
 | `non raggiungibile` nel log del bridge | IP dell'Echo, `nc -zv <ip-echo> 26053` (16700 in Wyoming) |
+| `collegamento chiuso`, poi si ricollega | l'Echo non ha risposto per circa mezzo minuto: Wi-Fi debole, o si è riavviato |
 | `l'Echo ha già una chiave che il bridge non conosce` | era in Home Assistant: vedi [B4](#b4-modalità-esphome-non-cè-niente-da-cambiare) |
 | Qualcosa non risponde | `curl http://<ip-echo-bridge>:8124/healthz` dice quale tra Echo, STT, TTS e agente |
 | "Scusa, l'agente ha dato un errore" | il motivo è nel log, per esempio `HTTP 400: the request exceeds the available context size` (contesto pieno) |
@@ -668,10 +678,33 @@ Assistant) non compaiono. Se manca, il motivo è nel log: `niente copertina da �
 | Sbaglia con la TV o altre persone | vedi [Con TV, musica o altre persone](#con-tv-musica-o-altre-persone) |
 | Trascrizioni sbagliate, inizio della frase tagliato, "avanti" ignorato | vedi [Se capisce male](#se-capisce-male) |
 | La musica si ferma per qualche secondo | `journalctl -u echo-bridge \| grep "dalla sorgente\|ripreso"`: la sorgente ha smesso di mandare audio; la riga dice quale sito e per quanto |
-| Risposta lenta | `journalctl -u echo-bridge`: guarda dopo quanto arriva `risposta:`. Di solito è l'agente, quindi disattiva il "thinking" |
+| Risposta lenta | vedi [Dove va il tempo](#dove-va-il-tempo). Di solito è l'agente, quindi disattiva il "thinking" |
+| `bloccato da più di 180 s`, o `Watchdog timeout` in `systemctl status` | un servizio era fermo e systemd lo ha riavviato; nel log, sotto `Fatal Python error`, c'è il punto in cui si era bloccato |
 | Errore STT o TTS | `journalctl -u wyoming-whisper -u wyoming-piper` |
 | Log dell'Echo | `adb shell cat /data/local/hassmic/boot.log` (USB, oppure `scripts/adb-wifi.sh <ip-echo>`) |
 | Tornare ad Alexa originale | Vedi [Tornare ad Alexa originale](#tornare-ad-alexa-originale) |
+
+### Dove va il tempo
+
+Dopo ogni richiesta il log del bridge dice quanto è durata ogni fase, dall'ultima parola che hai detto alla prima che senti:
+
+```
+INFO Echo: tempi: pausa 0.42, testo 0.05, agente 0.80, frase 0.21, voce 0.62: in tutto 2.10 s
+```
+
+| Fase | Cos'è | Se è lunga |
+|---|---|---|
+| pausa | il silenzio aspettato per capire se hai finito | [Quando finisci di parlare](#quando-finisci-di-parlare) |
+| testo | la trascrizione, oltre la pausa | un motore più veloce: [Altri motori](#altri-motori) |
+| agente | dalla richiesta alla sua prima parola | modello, "thinking", tool lenti |
+| frase | il resto della prima frase, che parte intera (o fino alla virgola, se è lunga) | velocità dell'agente |
+| voce | dalla frase al primo audio | una voce più leggera: `VOICE=serena` |
+
+Le [risposte immediate](#risposte-immediate-senza-lagente) non hanno "agente" e "frase".
+
+`THREADS` è quanti core usano riconoscimento e voce. `install.sh` mette quelli fisici: con quelli logici, che sono due per core, i modelli
+di solito non vanno più veloci e lasciano meno spazio al resto. Per confrontare: `THREADS=8 bash install.sh`, poi l'[autotest](#a5-autotest-del-container-ancora-senza-echo)
+per il riconoscimento e, per Ginevra, la riga `s di calcolo per ogni secondo di voce` che stampa l'installazione.
 
 ### Se non ti sente da lontano
 
@@ -709,6 +742,8 @@ frase davvero diversa resta com'è.
 - **Nomi** (luoghi, artisti, persone), in `/etc/echo-bridge/echo-bridge.env`: `STT_VOCABULARY="Verona, Coldplay, Zia Pina"`.
 - **Frasi e stanze**, in `/etc/echo-bridge/frasi.txt`: adatta gli elenchi in cima (`stanza = …`) e aggiungi le tue. Non è un
   elenco di comandi permessi: il resto viene capito lo stesso.
+- Quelle con `~` davanti aiutano il riconoscimento ma non vengono mai proposte ("Hai detto: …?"): va bene per le frasi rare o che si dicono
+  anche fra voi.
 - `install.sh` aggiorna `frasi.txt` solo se non l'hai modificato; se l'hai fatto te lo dice, e le novità sono in quello della repo.
 - Dopo una modifica: `systemctl restart wyoming-whisper`. Le correzioni si vedono con `journalctl -u wyoming-whisper | grep scelto`.
 
@@ -804,11 +839,12 @@ parlare la interrompe e ricomincia. Così la pausa che chiude la richiesta dipen
 
 | Hai detto | Aspetta | In `echo-bridge.env` |
 |---|---|---|
-| una frase di `frasi.txt` che non può andare avanti: "che ore sono" | 0,4 s, o appena il testo è pronto | `SILENCE_DONE_MS` |
+| una frase di `frasi.txt`, o che dici spesso, che non può andare avanti: "che ore sono" | 0,4 s, o appena il testo è pronto | `SILENCE_DONE_MS` |
 | qualunque altra, anche "accendi la luce", che può continuare con "in cucina" | 0,8 s | `SILENCE_MS` |
 | una frase a metà: "metti un timer di…" | 1,5 s | `SILENCE_MORE_MS` |
 
-Aggiungere a `frasi.txt` quelle che dici più spesso quindi le rende anche più veloci. Con gli altri motori la trascrizione
+Aggiungere a `frasi.txt` quelle che dici più spesso quindi le rende anche più veloci; quelle che il bridge [ha imparato](#quando-non-è-sicuro)
+lo sono già. Al contrario, "pausa pranzo" in `frasi.txt` farebbe aspettare dopo "pausa". Con gli altri motori la trascrizione
 anticipata è spenta, perché non si possono interrompere e ti farebbero aspettare, e vale solo `SILENCE_MS`; `STT_EARLY=1` o `0` forza
 la scelta.
 
@@ -856,8 +892,7 @@ Prove su comandi di casa, voci sintetiche in una stanza simulata, 4 core (Parake
 Il tempo di turbo è con [`stt_server.py`](echobridge/stt_server.py): Whisper di suo elabora sempre 30 secondi di audio,
 qui solo 10 (`STT_WINDOW`, più se la frase è lunga). Su 40 frasi che iniziano con "Alexa", metà con la TV accesa: 1 s
 invece di 4,9 s nella stessa prova, e 38 giuste in entrambi i casi. I nomi propri vengono scritti
-meglio se li aggiungi a `WYO_WHISPER_INITIAL_PROMPT`. Se la CPU ha l'hyper-threading, prova anche
-`THREADS=<core fisici> bash install.sh`.
+meglio se li aggiungi a `WYO_WHISPER_INITIAL_PROMPT`.
 
 Con 96 frasi brevi volutamente difficili ("che ore sono", rumore forte), stessi audio e 4 core: `large-v3` 50 giuste in
 circa 1,7 s, `turbo` 38 in circa 0,7 s. Su un campione di 32: `large-v3` 20, `turbo` 16, `parakeet` 13, Qwen3-ASR 0.6B 11.
@@ -1008,6 +1043,8 @@ bash tests/ci.sh /tmp/echo-dot-assist/build/hassmic-host .venv            # moda
 espeak-ng -v it -w voce.wav "Alexa, accendi la luce del soggiorno e dimmi che tempo fa domani"
 .venv/bin/python tests/esphome_e2e.py /tmp/echo-dot-assist/build/hassmic-host voce.wav   # modalità ESPHome
 ```
+
+`ONLY=<lettera>` davanti all'ultimo comando esegue una fase sola, per esempio `ONLY=w`.
 
 ## Crediti
 

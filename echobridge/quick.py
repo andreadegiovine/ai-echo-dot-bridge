@@ -254,3 +254,10 @@ def answer(echo, text):
     except Exception:                                             # noqa: BLE001 - un difetto qui non deve far perdere la richiesta
         log.exception("%s: risposta immediata non riuscita, chiedo all'agente", echo.name)
     return None
+
+
+def replies():
+    """Le risposte che si ripetono sempre uguali, per la voce che può prepararle prima. L'ora no: cambia ogni minuto."""
+    minutes = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 20, 25, 30, 35, 40, 45, 50, 60, 90, 120)
+    return ["Ok.", "Fatto.", "Timer annullato.", "Non c'è nessun timer in corso.", *(f"Volume {level(n)}." for n in range(0, 101, 10)),
+            *(f"Timer di {spell(m * 60)}, da adesso." for m in minutes), *(f"Il volume è {level(n)}." for n in range(10, 101, 10))]

@@ -11,9 +11,12 @@ import threading
 import wave
 
 import faster_whisper.transcribe as fw
+from wyoming.server import AsyncTcpServer
 from wyoming_faster_whisper import __main__ as server
 from wyoming_faster_whisper.faster_whisper_handler import FasterWhisperTranscriber
 from wyoming_faster_whisper.languages import whisper_language
+
+from . import watchdog
 
 WINDOW = int(float(os.environ.get("STT_WINDOW") or 10) * 100)    # in blocchi da 10 ms, come le feature di Whisper
 FULL = 3000
@@ -60,8 +63,15 @@ def transcribe(self, wav_path, language, beam_size=5, initial_prompt=None):
 
 
 _transcribe = FasterWhisperTranscriber.transcribe
+_run = AsyncTcpServer.run
+
+
+async def run(self, *a, **k):                                     # a modello caricato
+    watchdog.start()
+    await _run(self, *a, **k)
 
 if __name__ == "__main__":
+    AsyncTcpServer.run = run
     if WINDOW > 0:
         fw.pad_or_trim = pad
         FasterWhisperTranscriber.transcribe = transcribe

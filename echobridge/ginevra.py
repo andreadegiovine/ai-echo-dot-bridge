@@ -34,7 +34,7 @@ RESTART_S = 5
 FRAMES = 5                                                        # blocchi d'audio da 1/3 di secondo: con quelli di base (15) comincia dopo
 BLOCK_S = FRAMES / 15
 PAD_S = 0.4                                                       # silenzio al massimo, per non aspettare il blocco dopo
-TAIL_S = 0.25                                                     # pausa dopo ogni frase
+TAIL_S, COMMA_S = 0.25, 0.08                                      # pausa dopo ogni frase, e dopo la parte detta fino a una virgola
 CHARS_S = 14                                                      # caratteri letti in un secondo
 QUIET = 0.004
 SEED, SHORT_SEED = 7, 5                                           # la stessa frase esce sempre uguale; su quelle brevi 5 sbaglia meno
@@ -268,4 +268,4 @@ class Ginevra:
             self.cost += self.weight * ((time.monotonic() - mark[0]) / (total - mark[1]) - self.cost)
         if not going:
             yield held
-        yield bytes(int(TAIL_S * RATE) * 2)
+        yield bytes(int((TAIL_S if text[-1:] not in ",;:" else COMMA_S) * RATE) * 2)

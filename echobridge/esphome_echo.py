@@ -30,6 +30,7 @@ from .planner import Planner
 
 log = logging.getLogger("echo-bridge")
 ALIVE_S = 5
+PING_S = 5                                                        # un controllo ogni tanto: se l'Echo sparisce lo si sa in 4,5 volte tanto
 ANNOUNCE_WAIT_S = 20
 TALK = 3                                                          # quanti scambi di un dialogo riceve l'agente, oltre al primo
 MAYBE = "Non ho capito bene. Hai detto: {}?"
@@ -58,6 +59,25 @@ def _story(talk, text):
         return text
     lines = [(f"Mi hai chiesto: «{m['content']}»" if m["role"] == "assistant" else f"La mia risposta: «{m['content']}»") for m in talk[1:]]
     return "\n".join([f"La mia richiesta: «{talk[0]['content']}»", *lines, f"La mia risposta: «{text}»"])
+
+
+@dataclasses.dataclass
+class Times:
+    """Dove va il tempo di una richiesta, per il log."""
+    end: float                                                    # quando hai finito di parlare
+    pause: float                                                  # il silenzio aspettato per esserne sicuri
+    text: float = 0.0
+    agent: float = 0.0                                            # la prima parola dell'agente
+    sentence: float = 0.0                                         # la prima frase intera
+
+    def told(self, voice):
+        """"pausa 0.42, testo 0.10, agente 0.80, frase 0.21, voce 0.62: in tutto 2.15 s"."""
+        at, parts = self.end + self.pause, [f"pausa {self.pause:.2f}"]
+        for name, when in (("testo", self.text), ("agente", self.agent), ("frase", self.sentence), ("voce", voice)):
+            if when:
+                parts.append(f"{name} {max(0.0, when - at):.2f}")
+                at = max(at, when)
+        return f"{', '.join(parts)}: in tutto {at - self.end:.2f} s"
 
 
 def _bare(text):
@@ -224,7 +244,7 @@ class EsphomeEcho:
     async def _session(self):
         key = self.keys.get(self.label) or await self._provision()
         cli = api.APIClient(self.target.host, self.target.port, None, noise_psk=key, client_info="ai-echo-dot-bridge",
-                            timezone=c.TIMEZONE or None)
+                            timezone=c.TIMEZONE or None, keepalive=PING_S)
         stopped = asyncio.Event()
 
         async def on_stop(expected):
@@ -410,6 +430,7 @@ class EsphomeEcho:
     async def _whispered(self, tonal, seq_before):
         """Sensore nativo dell'Echo (modello Amazon) se esiste; altrimenti la stima locale sul tono della voce."""
         ent = self.by_id.get("last_request_whispered")
+        said, why = False, ""
         if ent is not None:
             for _ in range(15):                                   # l'Echo lo imposta alla fine della frase
                 if self.state_seq.get(ent.key, 0) != seq_before:
@@ -417,13 +438,15 @@ class EsphomeEcho:
                 await asyncio.sleep(0.04)
             st = self.states.get(ent.key)
             if st is not None and not getattr(st, "missing_state", False) and self.state_seq.get(ent.key, 0) != seq_before:
-                return bool(st.state), "sensore dell'Echo"
-        if c.WHISPER_DETECT:
-            return tonal < c.WHISPER_RATIO, f"parlato con tono {tonal:.0%}"
-        return False, ""
+                said, why = bool(st.state), "sensore dell'Echo"
+        if not why and c.WHISPER_DETECT:
+            said, why = tonal < c.WHISPER_RATIO, f"parlato con tono {tonal:.0%}"
+        if said:
+            log.info("%s: sussurrato, %s: risposta a %+.0f dB", self.name, why, c.WHISPER_GAIN_DB)
+        return said
 
     async def _run(self, listener, answer=False):
-        stream = None
+        stream = whisper = self.times = None
         try:
             wh = self.by_id.get("last_request_whispered")
             seq_before = self.state_seq.get(wh.key, 0) if wh else 0
@@ -454,7 +477,8 @@ class EsphomeEcho:
                     break
                 log.info("%s: solo rumore o \"Alexa\", continuo ad ascoltare", self.name)
                 listener.no_speech_s = max(left, 4)          # in tutto resta sotto i 30 s di hassmic
-            self.listener = None
+            times = Times(time.monotonic() - listener.pause_s, listener.pause_s)
+            self._deaf(listener)
             self._think()                                             # microfono spento, anello "penso"
             if pcm is None:
                 log.info("%s: non hai detto niente", self.name)
@@ -462,12 +486,13 @@ class EsphomeEcho:
                 self._send(Ev.VOICE_ASSISTANT_RUN_END)
                 return
             text_task = asyncio.get_running_loop().create_task(self._heard(listener, pcm, answer)) if text is None else None
-            whispered, why = await self._whispered(tonal, seq_before)
+            stream.whisper = asyncio.get_running_loop().create_task(self._whispered(tonal, seq_before))     # serve solo per il volume della risposta
+            whisper = stream.whisper
             if text_task:
                 text, ask = await text_task
+            times.text = time.monotonic()
             self.asker = self.asker or listener.who
-            log.info("%s: hai detto: %r%s", self.name, text,
-                     f" (sussurrato, {why}: risposta a {c.WHISPER_GAIN_DB:+.0f} dB)" if whispered else "")
+            log.info("%s: hai detto: %r", self.name, text)
             if not text:
                 self._send(Ev.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized", "message": "nessun testo"})
                 self._send(Ev.VOICE_ASSISTANT_RUN_END)
@@ -483,8 +508,7 @@ class EsphomeEcho:
                 self.unsure = None
                 self._end_silent(stream)
                 return
-            if whispered:
-                stream.gain = speech.whisper_gain()
+            self.times = times
             talk = self._talk()
             mine = talk is None                                    # la risposta a una domanda dell'agente è per lui
             talk = talk if talk and c.FOLLOWUP_CONTEXT else []
@@ -505,13 +529,13 @@ class EsphomeEcho:
                 await self._say(fast, stream, False) if fast else self._end_silent(stream)
             elif c.TOOLS_MCP_URL and c.QUICK_REPLIES and mine:
                 before = self.music.session
-                await self._reply(ask, stream, talk, shortcuts.find(self, ask) or actions.find(self, ask))
+                await self._reply(ask, stream, talk, shortcuts.find(self, ask) or actions.find(self, ask), shortcuts.clear(self, ask))
                 shortcuts.after(self, ask, before, self.alone)
                 actions.after(self, ask, self.alone)
                 self.used = None
             else:
                 before = self.music.session if talk else None
-                await self._reply(ask, stream, talk)
+                await self._reply(ask, stream, talk, clear=shortcuts.clear(self, ask) if mine else "")
                 if talk:
                     shortcuts.played(self, ask, before, talk)
         except asyncio.CancelledError:
@@ -520,7 +544,7 @@ class EsphomeEcho:
             raise
         except speech.SttError as e:
             log.error("%s: riconoscimento vocale non disponibile: %s", self.name, e)
-            self.listener = None
+            self._deaf(listener)
             if not self._thinking_at:
                 self._think()
             self._send(Ev.VOICE_ASSISTANT_STT_END, {"text": ""})
@@ -536,9 +560,17 @@ class EsphomeEcho:
             self._send(Ev.VOICE_ASSISTANT_ERROR, {"code": "bridge-error", "message": str(e)[:200]})
             self._send(Ev.VOICE_ASSISTANT_RUN_END)
         finally:
-            self.listener = None
+            self._deaf(listener)
             listener.close()
+            if whisper:
+                whisper.cancel()
 
+    def _deaf(self, listener):
+        """Questa richiesta non ascolta più. Solo lei: se hai già detto di nuovo "Alexa" il microfono è della richiesta nuova."""
+        if self.listener is listener:
+            self.listener = None
+
+    times = None                                                  # Times della richiesta in corso
     asker = None                                                  # impronta della voce di chi ha cominciato questo dialogo
     alone = False                                                 # l'ultima risposta l'ha data un tool, senza l'agente
     used = None                                                   # i tool usati dall'agente per questa richiesta (vedi actions.py)
@@ -622,6 +654,8 @@ class EsphomeEcho:
         stream.finish()
         self._send(Ev.VOICE_ASSISTANT_TTS_END, {"url": self.url(stream.path)})
         self._send(Ev.VOICE_ASSISTANT_RUN_END)
+        if self.times:
+            log.info("%s: tempi: %s", self.name, self.times.told(stream.first_voice))
 
     async def _pieces(self, messages, direct):
         """La risposta a pezzi: del tool chiamato direttamente (vedi shortcuts.py), o dell'agente."""
@@ -641,12 +675,15 @@ class EsphomeEcho:
         self.used = []
         async with contextlib.aclosing(speech.ask_agent(messages, user=self.name, device=self.node or self.label)) as pieces:
             async for piece in pieces:
+                if self.times and not self.times.agent and piece.strip():
+                    self.times.agent = time.monotonic()
                 yield piece
 
-    async def _reply(self, text, stream, talk=(), direct=None):
+    async def _reply(self, text, stream, talk=(), direct=None, clear=""):
+        """clear: la richiesta com'è meglio dirla all'agente, se da sola non si capisce ("avanti")."""
         self._send(Ev.VOICE_ASSISTANT_INTENT_START)
         self.followup = None
-        messages = [{"role": "user", "content": _story(talk, text)}]
+        messages = [{"role": "user", "content": _story(talk, clear or text)}]
         said, streaming, sorry = [], False, ""
 
         def go():                                                 # da qui l'Echo scarica e suona l'URL
@@ -680,6 +717,8 @@ class EsphomeEcho:
                 async with contextlib.aclosing(answer):
                     async for sentence in answer:
                         said.append(sentence)
+                        if self.times and not self.times.sentence:
+                            self.times.sentence = time.monotonic()
                         log.info("%s: risposta: %s", self.name, sentence)
                         await stream.feed_sentence(sentence)
                         go()
@@ -699,7 +738,7 @@ class EsphomeEcho:
         reply = " ".join(said)
         ask_again = bool(c.FOLLOWUP and speech.expects_answer(reply))
         if ask_again:
-            talk = [*talk, *_turn(text, reply)]                    # la prima richiesta resta: dice cosa volevi
+            talk = [*talk, *_turn(clear or text, reply)]           # la prima richiesta resta: dice cosa volevi
             self.followup = (talk[:2] + talk[2:][-2 * TALK:], time.monotonic())
         self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "1" if ask_again else "0"})
         self.reopens = ask_again

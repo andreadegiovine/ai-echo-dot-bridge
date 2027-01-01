@@ -14,12 +14,13 @@ async def run(parts):
     """parts: [(secondi di voce, trascrizione)], uno per ogni pezzo sentito. Restituisce cosa arriva all'agente."""
     e = object.__new__(esphome_echo.EsphomeEcho)
     e.by_id, e.state_seq, e.states, e.listener, sent, got = {}, {}, {}, None, [], []
+    e.ss_music, e.url_music = None, mock.Mock(session=None)       # non suona niente
     e._send = lambda ev, data=None: sent.append(ev)
     e.url = lambda p: p
     texts = iter(t for _, t in parts)
 
     class L:
-        ended, no_speech_s, n, who = False, 6, 0, None
+        ended, no_speech_s, n, who, pause_s = False, 6, 0, None, 0.5
 
         async def result(self):
             if self.n >= len(parts):
@@ -37,7 +38,7 @@ async def run(parts):
     async def transcribe(pcm):
         return next(texts)
 
-    async def reply(text, stream, talk):
+    async def reply(text, stream, talk, clear=""):
         got.append(text)
     e._reply = reply
     with mock.patch.object(speech, "transcribe", transcribe), \

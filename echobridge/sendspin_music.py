@@ -44,6 +44,7 @@ READ_AHEAD_S = 60                              # quanto audio tenere qui: copre 
 DRY_S = 0.3                                    # scorta finita: si ferma la barra e si aspetta di averne altra
 REFILL_S = (5, 10, 20)                         # quanta, la prima volta, la seconda e poi
 LAG_S, SLOW_LINK_S = 1.5, 2                    # audio che l'Echo non ha ancora ricevuto, e per quanto: il Wi-Fi non regge
+PLAYER_S, SETUP_RETRY_S = 20, 30               # lettore che non risponde: avviso nel log; server non partito: nuovo tentativo
 OFFLINE_S = 10                                 # Echo sparito mentre suona: oltre, in pausa dov'era
 KEEP_S = 10                                    # a brano finito lo schermo aspetta il prossimo, poi si svuota
 RING_GAIN = 10 ** (-16 / 20)                   # musica mentre suona un timer: come "Music ducking" dell'Echo
@@ -103,9 +104,13 @@ class SendspinHub:
                 store = await FileServerPairingStore.open(os.path.join(c.STATE_DIR, "sendspin_pairings.json"))
                 web = aiohttp.ClientSession(connector=aiohttp.TCPConnector(socket_factory=short_queue),
                                             timeout=aiohttp.ClientTimeout(total=30))
-                self.server = SendspinServer(asyncio.get_running_loop(), ident, "ai-echo-dot-bridge", pairing_store=store,
-                                             client_session=web)
-                await self.server.start_server(port=c.SENDSPIN_SERVER_PORT, host=c.HTTP_HOST, discover_clients=False)
+                server = SendspinServer(asyncio.get_running_loop(), ident, "ai-echo-dot-bridge", pairing_store=store, client_session=web)
+                try:
+                    await server.start_server(port=c.SENDSPIN_SERVER_PORT, host=c.HTTP_HOST, discover_clients=False)
+                except BaseException:                             # porta occupata: al prossimo tentativo si ricomincia da capo
+                    await web.close()
+                    raise
+                self.server = server
                 log.info("server di musica Sendspin pronto (porta %d)", c.SENDSPIN_SERVER_PORT)
             return self.server
 
@@ -115,7 +120,7 @@ class SendspinMusic:
         self.echo, self.hub = echo, hub
         self.server = None
         self.client_id = None
-        self.ready = False
+        self.ready = self._setting = False
         self.session = None             # dict: url, headers, title, live, position; se ci sono, i dati di track_info
         self.state = "idle"             # idle | playing | paused
         self.saved = echo.url_music.saved
@@ -134,15 +139,32 @@ class SendspinMusic:
     # ------------------------------------------------------------ abbinamento
 
     async def setup(self):
-        """Dopo il collegamento ESPHome: token dall'Echo, abbinamento (la prima volta), lettore pronto."""
+        """Dopo il collegamento ESPHome. Se il lettore non è pronto continua a provare finché l'Echo è collegato: intanto la musica esce
+        dal media player, che per la voce la interrompe invece di abbassarla."""
+        if self._setting:
+            return
+        self._setting = True
+        try:
+            while self.echo.connected and not self.ready:
+                try:
+                    if not await self._setup():
+                        return
+                except (OSError, RuntimeError) as e:
+                    log.warning("%s: musica Sendspin non pronta (%s), riprovo tra %d s", self.echo.name, e or type(e).__name__, SETUP_RETRY_S)
+                    await asyncio.sleep(SETUP_RETRY_S)
+        finally:
+            self._setting = False
+
+    async def _setup(self):
+        """Token dall'Echo, abbinamento (la prima volta), lettore pronto. False se questo Echo non ha Sendspin."""
         try:
             tok_resp = await asyncio.wait_for(self.echo.cli.sendspin_pairing_token(), 5)
         except Exception as e:                                    # noqa: BLE001 - Echo senza Sendspin (-z 0) o vecchio
             log.info("%s: Sendspin non disponibile (%s): musica dal media player", self.echo.name, e or type(e).__name__)
-            return
+            return False
         if not tok_resp.token:
             log.info("%s: Sendspin non disponibile (%s): musica dal media player", self.echo.name, tok_resp.status)
-            return
+            return False
         tok = decode_psk_token(tok_resp.token)
         self.client_id = tok.client_id
         self.server = await self.hub.get()
@@ -151,22 +173,27 @@ class SendspinMusic:
                                                      client_id=tok.client_id)
         url = f"ws://{self.echo.target.host}:{c.SENDSPIN_ECHO_PORT}/sendspin"
         self.server.connect_to_client(url, retry_initial_connection=True, retry_indefinitely=True, pairing_attempt=attempt)
-        for _ in range(200):
-            cl = self.server.get_client(self.client_id)
-            if cl is not None and cl.role("player@v1") is not None:
-                break
+        began, old = time.monotonic(), self.echo.url_music
+        told = False
+        while (cl := self.server.get_client(self.client_id)) is None or cl.role("player@v1") is None:
+            if not self.echo.connected:                           # ci si torna al prossimo collegamento
+                return True
+            if not told and time.monotonic() - began > PLAYER_S:
+                told = True
+                log.warning("%s: il lettore Sendspin non risponde: per ora musica dal media player", self.echo.name)
             await asyncio.sleep(0.1)
-        else:
-            log.warning("%s: il lettore Sendspin non risponde: musica dal media player", self.echo.name)
-            return
+        while old.playing or old.interrupted or old.status()["state"] == "playing":      # finisce prima il brano che c'è
+            if not self.echo.connected:
+                return True
+            await asyncio.sleep(0.2)
         self.ready = True
-        old = self.echo.url_music
         if self.session is None and old.session and not old.playing and not old.interrupted:    # brano di prima del riavvio
             self.session, self.state, self.paused_by, old.session = old.session, "paused", old.paused_by, None
             self._watch(self._client().group)                     # sullo schermo torna in pausa, e si riprende da lì
             self._show()
         log.info("%s: lettore Sendspin %s: la musica si abbassa per voce, annunci e timer",
                  self.echo.name, "abbinato" if not paired else "collegato")
+        return True
 
     def _client(self):
         cl = self.server.get_client(self.client_id) if self.server else None

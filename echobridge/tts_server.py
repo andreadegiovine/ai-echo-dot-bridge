@@ -13,6 +13,7 @@ import re
 import shutil
 import tarfile
 import tempfile
+import time
 import urllib.request
 
 import numpy as np
@@ -26,7 +27,7 @@ from wyoming.info import Attribution, Describe, Info, TtsProgram, TtsVoice
 from wyoming.server import AsyncEventHandler, AsyncServer
 from wyoming.tts import Synthesize
 
-from . import ginevra, giulia
+from . import ginevra, giulia, watchdog
 
 log = logging.getLogger("tts")
 URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{}.tar.bz2"
@@ -143,7 +144,8 @@ class Synth:
     async def stream(self, text):
         """(frequenza, pcm a 16 bit) a pezzi: qui uno solo."""
         async with self.lock:
-            pcm, rate = await asyncio.to_thread(self._say, text)
+            with watchdog.working():
+                pcm, rate = await asyncio.to_thread(self._say, text)
         yield rate, pcm
 
 
@@ -191,11 +193,13 @@ class Phrases:
 class Live:
     """Una voce con un motore a parte, che parla mentre genera; Serena quando non risponde: l'Echo non deve restare muto."""
     phrases = None                                               # Phrases, se conviene conservare le frasi brevi
+    IDLE_S, REST_S = 20, 1                                       # preparando le frasi: solo se nessuno parla da un po', e con una pausa fra l'una e l'altra
 
     def __init__(self, voice, rate, engine, data_dir, threads, speed):
         self.voice, self.rate, self.engine = voice, rate, engine
         self.spare = functools.partial(Synth, "serena", data_dir, threads, speed)
         self.serena, self.lock = None, asyncio.Lock()
+        self.asked, self.preparing = time.monotonic(), None      # l'ultima richiesta; la frase che si sta preparando
 
     async def start(self):
         try:
@@ -208,6 +212,9 @@ class Live:
         if have := self.phrases and self.phrases.get(words):
             yield self.rate, have
             return
+        self.asked = time.monotonic()
+        if self.preparing:                                       # prima chi aspetta
+            self.preparing.cancel()
         async with self.lock:                                    # una frase alla volta: usa già tutti i core
             begun, whole = False, []
             try:
@@ -226,6 +233,33 @@ class Live:
             self.serena = self.serena or await asyncio.to_thread(self.spare)
             async for rate, pcm in self.serena.stream(text):
                 yield (self.rate, double(pcm)) if self.rate == 2 * rate else (rate, pcm)
+
+
+    async def prepare(self, texts):
+        """Dice in anticipo, a vuoto, le frasi che si useranno di sicuro: la prima volta partono già come la seconda."""
+        made = 0
+        for words in dict.fromkeys(map(spoken, texts)):
+            while self.phrases.get(words) is None:
+                await asyncio.sleep(self.REST_S)
+                if self.lock.locked() or time.monotonic() - self.asked < self.IDLE_S:
+                    continue
+                self.preparing = asyncio.get_running_loop().create_task(self._store(words))
+                done = (await asyncio.gather(self.preparing, return_exceptions=True))[0]
+                self.preparing = None
+                if isinstance(done, RuntimeError):               # il motore non va: ci riprova più tardi
+                    self.asked = time.monotonic()
+                elif isinstance(done, Exception):
+                    raise done
+                elif not isinstance(done, BaseException):
+                    made += 1
+                    if self.phrases.get(words) is None:          # disco pieno: inutile insistere
+                        return
+        if made:
+            log.info("%s: %d frasi pronte in anticipo", self.voice, made)
+
+    async def _store(self, words):
+        async with self.lock, contextlib.aclosing(self.engine.stream(words)) as parts:
+            self.phrases.put(words, b"".join([pcm async for pcm in parts]))
 
 
 class Ginevra(Live):
@@ -293,6 +327,10 @@ async def main():
     async for _ in synth.stream("Pronto."):                      # la prima frase vera parte subito
         pass
     log.info("voce %s pronta su %s", a.voice, a.uri)
+    watchdog.start()
+    if a.voice == "ginevra":
+        from .quick import replies                                # solo qui: porta con sé mezzo bridge
+        preparing = asyncio.create_task(synth.prepare(replies()))      # noqa: F841 - senza un nome si perderebbe
     await AsyncServer.from_uri(a.uri).run(functools.partial(Handler, synth))
 
 

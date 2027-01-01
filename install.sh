@@ -3,7 +3,7 @@
 # dalla cartella del repository https://github.com/andreadegiovine/ai-echo-dot-bridge:  bash install.sh
 # Variabili opzionali: STT (cohere, parakeet, turbo, qwen, oppure un modello faster-whisper; resta salvata in echo-bridge.env come STT_MODEL),
 # STT2: secondo motore insieme al primo (stessi valori, diverso da STT; off lo toglie; resta salvato come STT2_MODEL),
-# THREADS (default nproc; resta salvata),
+# THREADS (default i core fisici; resta salvata),
 # VOICE: serena, ginevra, giulia (quella dell'Alexa originale), kokoro-sara, supertonic-f1 … supertonic-f5, dii, oppure una voce Piper (default it_IT-paola-medium); VOICE_SPEED (es. 1.1).
 # VOICE e VOICE_SPEED restano salvate in echo-bridge.env (TTS_VOICE, TTS_SPEED) per gli aggiornamenti.
 set -euo pipefail
@@ -29,7 +29,11 @@ VOICE=${VOICE:-$(saved TTS_VOICE)}; VOICE=${VOICE:-it_IT-paola-medium}
 VOICE_SPEED=${VOICE_SPEED:-$(saved TTS_SPEED)}; VOICE_SPEED=${VOICE_SPEED:-1.0}
 [[ $VOICE =~ ^(serena|ginevra|giulia|kokoro-sara|supertonic-f[1-5]|dii|[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z_]+)$ ]] || { echo "VOICE=$VOICE non esiste"; exit 1; }
 [[ $VOICE_SPEED =~ ^[0-9]+(\.[0-9]+)?$ ]] && [[ ! $VOICE_SPEED =~ ^0+(\.0+)?$ ]] || { echo "VOICE_SPEED: serve un numero maggiore di 0, es. 1.1"; exit 1; }
-THREADS=${THREADS:-$(saved THREADS)}; THREADS=${THREADS:-$(nproc)}
+# I core fisici, fra quelli dati al container: con quelli logici (due per core) i modelli di solito non vanno più veloci e disturbano il resto
+CORES=$(for c in $(taskset -cp $$ | sed 's/.*: //;s/,/ /g'); do seq "${c%-*}" "${c#*-}"; done | while read -r c; do
+          cat /sys/devices/system/cpu/cpu"$c"/topology/{physical_package_id,core_id} 2>/dev/null | xargs; done | sort -u | grep -c . || true)
+[ "$CORES" -ge 1 ] && [ "$CORES" -le "$(nproc)" ] || CORES=$(nproc)
+THREADS=${THREADS:-$(saved THREADS)}; THREADS=${THREADS:-$CORES}
 [[ $THREADS =~ ^[1-9][0-9]*$ ]] || { echo "THREADS=$THREADS non valido"; exit 1; }
 APP=/opt/echo-bridge
 
@@ -69,7 +73,7 @@ echo "==> Servizi systemd"
 for kv in "TTS_VOICE=$VOICE" "TTS_SPEED=$VOICE_SPEED" "STT_MODEL=$STT" "STT2_MODEL=$STT2" "STT2_URI=$([ $STT2 = off ] || echo tcp://127.0.0.1:10301)"; do
   if grep -q "^${kv%%=*}=" $ENV_FILE; then sed -i "s|^${kv%%=*}=.*|$kv|" $ENV_FILE; else echo "$kv" >> $ENV_FILE; fi
 done
-[ "$THREADS" = "$(nproc)" ] && sed -i '/^THREADS=/d' $ENV_FILE || { sed -i '/^THREADS=/d' $ENV_FILE; echo "THREADS=$THREADS" >> $ENV_FILE; }
+[ "$THREADS" = "$CORES" ] && sed -i '/^THREADS=/d' $ENV_FILE || { sed -i '/^THREADS=/d' $ENV_FILE; echo "THREADS=$THREADS" >> $ENV_FILE; }
 sed -i 's/^LLM_TIMEOUT=120$/LLM_TIMEOUT=300/' $ENV_FILE               # il valore di prima, troppo poco per i tool lunghi
 for k in WYO_WHISPER_INITIAL_PROMPT STT_VOCABULARY VAD_RANGE_DB VOICE_ISOLATION TTS_STYLE TOOLS_MCP_URL TOOLS_MCP_KEY; do grep -q "^$k=" $ENV_FILE || grep "^$k=" echo-bridge.env >> $ENV_FILE; done
 case $VOICE in
@@ -78,6 +82,10 @@ case $VOICE in
   *)
     TTS_CMD="wyoming_piper --voice $VOICE --length-scale $(awk "BEGIN{print 1/$VOICE_SPEED}") --data-dir /var/lib/echo-bridge/piper" ;;
 esac
+# se un servizio resta bloccato systemd lo riavvia (echobridge/watchdog.py); STT e TTS lasciano passare il bridge, che ha musica e microfono
+CALM="NotifyAccess=main
+LimitCORE=0
+Nice=5"
 stt_service() {   # stt_service <servizio> <porta> <motore>
 cat > /etc/systemd/system/$1.service <<EOF
 [Unit]
@@ -91,6 +99,7 @@ EnvironmentFile=/etc/echo-bridge/echo-bridge.env
 WorkingDirectory=$APP
 ExecStart=$APP/venv/bin/python -m $(stt_cmd $3) --language it \\
   --uri tcp://127.0.0.1:$2 --cpu-threads $THREADS --data-dir /var/lib/echo-bridge/whisper
+$CALM
 Restart=always
 RestartSec=5
 
@@ -119,6 +128,7 @@ User=echobridge
 EnvironmentFile=/etc/echo-bridge/echo-bridge.env
 ExecStart=$APP/venv/bin/python -m $TTS_CMD --uri tcp://127.0.0.1:10200
 WorkingDirectory=$APP
+$CALM
 Restart=always
 RestartSec=5
 
@@ -138,6 +148,9 @@ EnvironmentFile=/etc/echo-bridge/echo-bridge.env
 WorkingDirectory=$APP
 ExecStart=$APP/venv/bin/python -m echobridge
 KillMode=mixed
+NotifyAccess=main
+LimitCORE=0
+CPUWeight=400
 Restart=always
 RestartSec=5
 

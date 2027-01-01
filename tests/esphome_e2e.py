@@ -1490,6 +1490,37 @@ async def phase_r():
         shutil.rmtree(s.dir, ignore_errors=True)
 
 
+async def phase_w():
+    print("== W. \"vai avanti\" senza TOOLS_MCP_URL, due richieste attaccate, un Echo che sparisce")
+    src = MuteSource(18610); s = Setup(17081, 18620, False); blog, flog = (lambda: read(s.bridge_log)), (lambda: read(s.fakes_log))
+    calls = lambda: [json.loads(l.split("messages=", 1)[1].rsplit(" stream=", 1)[0])[-1]["content"] for l in flog().splitlines() if l.startswith("llm: messages=")]
+    try:
+        s.start_fakes(slow=3, FAKE_HEARD="Alexa, vai avanti.|Alexa, raccontami una storia.|Alexa, chi ha scritto i promessi sposi?", FAKE_SAYS="Certo! Ecco la prossima. Buon ascolto a tutti.|Ok.")
+        s.start_echo(extra=("-z", "17082"), env={"HASSMIC_MUSIC": os.path.join(s.dir, "music.raw"), "HASSMIC_OUTPUT_LATENCY_MS": "0"}); await asyncio.sleep(1.5)
+        s.start_bridge(FOLLOWUP="0", STT_EARLY="0", SENDSPIN_ECHO_PORT="17082", SENDSPIN_SERVER_PORT="18945", TOOLS_MCP_URL="")
+        check(await wait_for(lambda: "lettore Sendspin abbinato" in blog(), 25), "collegato"); await asyncio.sleep(3)
+        await asyncio.to_thread(http_json, s.http_port, "/api/music", {"url": src.url + "breve/song.webm", "title": "Volare", "artist": "Coro"}); await asyncio.sleep(2)
+        s.wake()
+        check(await wait_for(lambda: len(calls()) == 1, 25) and calls()[0].startswith("Passa alla prossima canzone. (Sta suonando: Volare di Coro."), f"\"vai avanti\" arriva chiaro all'agente: {calls()}")
+        check(await wait_for(lambda: "fine risposta (2 frasi)" in blog(), 20), "\"Certo!\" va con la frase dopo")
+        check(re.search(r"tempi: pausa \d\.\d+, testo \d\.\d+, agente [34]\.\d+, frase \d\.\d+, voce \d\.\d+: in tutto \d", blog()), "nel log i tempi della richiesta")
+        await asyncio.sleep(3); s.wake()
+        check(await wait_for(lambda: len(calls()) == 2, 25), "un'altra richiesta"); s.wake()
+        check(await wait_for(lambda: len(calls()) == 3, 25) and "promessi sposi" in calls()[2], "\"Alexa\" mentre pensa: sente la richiesta nuova")
+        check(await wait_for(lambda: "risposta: Ok." in blog(), 20), "e risponde a quella")
+        s.procs["echo"].send_signal(signal.SIGSTOP); began = time.monotonic()
+        check(await wait_for(lambda: "collegamento chiuso" in blog(), 40), f"un Echo che sparisce senza chiudere: lo sa dopo {time.monotonic() - began:.0f} s")
+        check(time.monotonic() - began < 38, "non dopo un minuto e mezzo")
+        s.procs["echo"].send_signal(signal.SIGCONT)
+        check(await wait_for(lambda: blog().count("collegato a \"Echo Dot\"") == 2, 40), "quando torna lo ricollega")
+        check("Traceback" not in blog() and "errore in sottofondo" not in blog(), "nessun errore nel log")
+    finally:
+        s.close(); src.close()
+        if FAILED:
+            print("--- bridge ---\n" + blog()[-4500:] + "\n--- fakes ---\n" + flog()[-2500:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
 async def main():
     if os.environ.get("ONLY"):
         await globals()["phase_" + os.environ["ONLY"]]()
@@ -1520,6 +1551,7 @@ async def main():
     await phase_t()
     await phase_u()
     await phase_v()
+    await phase_w()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 

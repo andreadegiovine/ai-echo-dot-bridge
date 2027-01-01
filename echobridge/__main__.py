@@ -3,7 +3,7 @@ import asyncio
 import logging
 
 from . import config as c
-from . import isolate
+from . import isolate, watchdog
 from .esphome_echo import EsphomeEcho
 from .hub import Hub
 from .planner import now_local
@@ -31,6 +31,7 @@ async def main():
     if any(t.proto == "esphome" for t in c.ECHOS):
         from .server import serve
         tasks.append(serve(hub))
+    watchdog.start()
     await asyncio.gather(*tasks)
 
 

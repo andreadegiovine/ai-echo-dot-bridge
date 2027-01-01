@@ -164,6 +164,19 @@ async def main():
                 if synth.engine.up.is_set():
                     break
             check("il motore riparte", (await say(10298, "Eccomi di nuovo."))[0][:200] != b"\xe8\x03" * 100)
+            kept.FILES, synth.IDLE_S, synth.REST_S = 300, 0.3, 0.05
+            job = asyncio.create_task(synth.prepare(["Ok.", "Volume a 7.", "Volume a 7.", "Timer di 10 minuti, da adesso."]))
+            await asyncio.sleep(0.6)
+            began = time.monotonic()
+            await say(10298, "Chi chiede passa avanti.")
+            waited = time.monotonic() - began
+            await asyncio.wait_for(job, 20)
+            with open(logfile) as f:
+                said = [json.loads(line)["text"] for line in f if line[0] == "{"]
+            check("frasi pronte in anticipo", all(kept.get(t) for t in ("Ok.", "Volume a sette.", "Timer di dieci minuti, da adesso.")))
+            check("chi chiede non aspetta quelle", waited < 3.2 and said.index("Chi chiede passa avanti.") < said.index("Timer di dieci minuti, da adesso."), f"{waited:.1f} s")
+            pcm, first, *_ = await say(10298, "Volume a 7.")
+            check("e partono subito", first < 0.1, f"dopo {first * 1000:.0f} ms")
             pcm, *_ = await say(10298, "crolla a metà")
             check("si ferma a metà: chiude la frase, non la ripete", 0.5 < len(pcm) / 88200 < 2.4, f"{len(pcm) / 88200:.1f} s")
         finally:

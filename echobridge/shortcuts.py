@@ -26,10 +26,12 @@ TITLES = 40                                                       # quanti titol
 REGRET_S = 30                                                     # "no", "stop" o un'altra canzone entro questo tempo: non era quella
 
 SONG = r"(?:canzone|brano|traccia|pezzo)"
-NEXT = re.compile(rf"(?:(?:vai |passa |manda |metti )?(?:avanti|(?:alla |al |la |il )?(?:prossim[ao]|successiv[ao])(?: {SONG})?"
-                  rf"|(?:alla |al |la |il |l' )?{SONG} (?:prossim[ao]|successiv[ao]|dopo))|(?:salta|cambia)(?: (?:la |il |questa |questo )?{SONG})?)")
-BACK = re.compile(rf"(?:(?:vai |torna |manda |metti )?(?:indietro|(?:alla |al |la |il )?precedente(?: {SONG})?"
-                  rf"|(?:alla |al |la |il )?{SONG} (?:precedente|di prima)))")
+GO = r"(?:(?:vai|passa|manda|metti|riproduci|suona|andiamo|fammi sentire) )?(?:(?:un po'|ancora) )?"
+NEXT = re.compile(rf"(?:{GO}(?:avanti(?: (?:di |con )?(?:una|la|le)? ?{SONG})?|(?:alla |al |la |il )?(?:prossim[ao]|successiv[ao])(?: {SONG})?"
+                  rf"|(?:alla |al |la |il |l' )?{SONG} (?:prossim[ao]|successiv[ao]|dopo)|un' ?altr[ao] {SONG}|un altr[ao] {SONG})"
+                  rf"|(?:salta|cambia|skippa|skip|next)(?: (?:la |il |questa |questo )?{SONG})?|(?:questa|questo)(?: {SONG})? non mi piace)")
+BACK = re.compile(rf"(?:(?:(?:vai|torna|manda|metti|rimetti|riproduci|fammi sentire) )?(?:indietro(?: (?:di )?una {SONG})?|(?:alla |al |la |il )?precedente(?: {SONG})?"
+                  rf"|(?:alla |al |la |il )?{SONG} (?:precedente|di prima)|(?:a )?quell[ao] (?:di prima|precedente)))")
 PLAY = re.compile(rf"(?:(?:metti|riproduci|suona|avvia|fai partire)(?:mi)?|(?:fammi|fai|facci) (?:sentire|ascoltare)|musica|canzone|voglio (?:sentire|ascoltare))"
                   rf" (?:(?:la|il|una|un) (?:{SONG}|musica) )?(?P<what>.+)")
 # non è solo un titolo: c'è dell'altro da fare, o dipende da cosa si è detto prima
@@ -80,7 +82,8 @@ async def call(tool, args, said=spoken):
 
 def wanted(text):
     """Il titolo chiesto: "Metti Ninna Nanna" -> "ninna nanna"; "" se non è (solo) la richiesta di una canzone."""
-    m = PLAY.fullmatch(quick.command(text) or "")
+    s = quick.command(text) or ""
+    m = not NEXT.fullmatch(s) and not BACK.fullmatch(s) and PLAY.fullmatch(s)
     return m["what"] if m and not MORE.search(m["what"]) else ""
 
 
@@ -153,6 +156,24 @@ def find(echo, text):
         return None
     return Direct("musica_riproduci", {"richiesta": f"{song['title']} {song['artist']}".strip(), "echo": echo.name},
                   forget=lambda: songs().forget(what))
+
+
+def clear(echo, text):
+    """"Vai avanti" per l'agente, che riceve solo queste parole: senza sapere che c'è della musica risponde che non c'è niente da continuare.
+    "" se la frase va bene così."""
+    s = quick.command(text) or ""
+    if not NEXT.fullmatch(s) and not BACK.fullmatch(s):
+        return ""
+    song = echo.music.session
+    if not song or echo.music.status()["state"] == "idle":
+        return ""
+    title = f"{song['title']} di {song['artist']}" if song.get("artist") else song["title"]
+    title = title if title != song.get("url") else "musica"
+    if song.get("live"):
+        return f"{text.rstrip(' .!')}. (Sta suonando la radio: {title}.)"
+    if BACK.fullmatch(s):
+        return f"Torna alla canzone precedente. (Sta suonando: {title}.)"
+    return f"Passa alla prossima canzone. (Sta suonando: {title}. Se non c'è una coda, metti un brano simile.)"
 
 
 def after(echo, text, before, shortcut):

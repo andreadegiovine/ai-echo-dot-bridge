@@ -4,6 +4,11 @@
 #   (a|b)      una delle alternative          [a]       parola facoltativa
 #   {nome}     una voce dell'elenco "nome"    {numero}  da 1 a 100
 #
+# Attenzione: se aggiungi "pausa pranzo", dopo "pausa" l'Echo aspetta un po' di più, per sentire se stai per dire "pranzo".
+#
+# Quando l'ascolto è incerto il motore cerca qui anche la frase più vicina, e la propone: "Hai detto: vai avanti?". Con ~ davanti la frase
+# vince ancora fra due incerte, ma non viene mai proposta: va bene per quelle lunghe, rare, o che si dicono anche parlando fra voi.
+#
 # I nomi propri (luoghi, artisti, persone) vanno in STT_VOCABULARY, in echo-bridge.env: valgono dentro qualsiasi frase.
 # Dopo aver modificato questo file: systemctl restart wyoming-whisper
 
@@ -12,17 +17,43 @@ stanza = soggiorno | salotto | cucina | camera | cameretta | bagno | corridoio |
 elettrodomestico = lavatrice | asciugatrice | lavastoviglie
 acceso_spento = televisione | tv | condizionatore | clima | climatizzatore | aria condizionata | deumidificatore | ventilatore | stufa | riscaldamento | scaldabagno | forno | robot | caffettiera
 musica = ninna nanna | la ninna nanna | jingle bells | zecchino d'oro | lo zecchino d'oro | topolino topoletto | bonito bonito | la melodia dei campanelli | aggiungi un posto a tavola | trottolino amoroso | bimbi piruli pirulì | quando viene dicembre | Anastasia | Biancaneve | Maracaibo | Fred De Palma | lounge bar
+genere = musica italiana | musica pop | musica rock | musica jazz | musica classica | musica dance | musica latina | musica napoletana | musica allegra | musica tranquilla | musica per bambini | musica per dormire | musica per studiare | musica da ballare | musica di natale | musica anni settanta | musica anni ottanta | musica anni novanta | musica anni duemila | canzoni italiane | canzoni per bambini | canzoni di natale | le canzoni dello zecchino d'oro
+suono = una ninna nanna | una canzone | una canzone allegra | una canzone lenta | qualcosa | qualcosa di allegro | qualcosa di tranquillo | il rumore della pioggia | il rumore del mare | il rumore bianco | i suoni della natura | una fiaba | un podcast | la mia playlist | le mie canzoni | le mie canzoni preferite
+radio = la radio | radio deejay | radio italia | radio uno | radio due | radio kiss kiss | radio centocinque | virgin radio | m due o | rtl centodue e cinque | rds | radio subasio | radio zeta
+canale = rai uno | rai due | rai tre | rete quattro | canale cinque | italia uno | la sette | il telegiornale | youtube | netflix | prime video | disney plus
+apparecchio = l'aspirapolvere | il purificatore | l'umidificatore | la cappa | la macchina del caffè | il bollitore | la caldaia | i termosifoni | i riscaldamenti | il termostato | il decoder | la soundbar | lo stereo | il proiettore | il computer | la stampante | la lampada | le lampade | l'abat jour | le luci di natale | l'albero di natale | l'albero | le luci esterne | le luci del giardino | l'irrigazione | la presa | la ciabatta | il microonde | il piano cottura | la pompa | la piscina
+spesa = latte | il latte | pane | il pane | uova | le uova | acqua | l'acqua | caffè | il caffè | zucchero | lo zucchero | sale | il sale | olio | l'olio | burro | il burro | pasta | la pasta | riso | il riso | farina | la farina | frutta | la frutta | verdura | la verdura | mele | banane | patate | pomodori | insalata | formaggio | prosciutto | pollo | carne | pesce | yogurt | biscotti | cereali | detersivo | il detersivo | carta igienica | la carta igienica | shampoo | pannolini | i pannolini | birra | vino
+da_fare = comprare il pane | comprare il latte | fare la spesa | buttare la spazzatura | portare fuori la spazzatura | stendere la lavatrice | stendere i panni | svuotare la lavastoviglie | prendere le medicine | prendere la medicina | innaffiare le piante | pagare le bollette | pagare la bolletta | spegnere il forno | spegnere il gas | chiudere il gas | chiamare il dottore | chiamare l'idraulico | prendere i bambini | caricare il telefono
+ora = una | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23
 
 # --- Ora, data, meteo ---------------------------------------------------------------------------------------------------
 che ora è
 che ore sono
 orario
 data
-che giorno è [oggi|domani]
+~ (dimmi|sai) che ore sono
+~ (dimmi l'ora|dimmi l'orario|mi dici l'ora|mi dici che ore sono)
+~ che giorno è [oggi|domani|dopodomani]
+~ che giorno era ieri
+~ (che data è|in che giorno siamo|che mese è|in che anno siamo)
+~ che santo è oggi
+~ quanti giorni mancano (a|per) (natale|capodanno|pasqua|ferragosto)
+~ quando è (pasqua|carnevale|natale)
+~ a che ora (sorge|tramonta) il sole
 quanti ne abbiamo oggi
 che tempo fa [oggi|domani|fuori]
 che tempo farà [oggi|domani|dopodomani|nel fine settimana]
+~ (com'è|come sarà) il tempo [oggi|domani|fuori|nel fine settimana|nel weekend]
+~ che tempo (fa|farà) (stasera|stanotte|domani mattina|questa settimana|nel weekend|in spiaggia|in montagna)
+~ (meteo|previsioni|previsioni del tempo|previsioni meteo) [di|per] [oggi|domani|dopodomani|stasera|della settimana]
+~ (dimmi|dammi) (il meteo|le previsioni) [di oggi|di domani|per domani]
 (oggi|domani|stasera) piove
+~ sta piovendo
+~ quando (piove|smette di piovere)
+~ (serve|devo prendere) l'ombrello [oggi|domani]
+~ (fa|farà) (freddo|caldo) [oggi|domani|fuori]
+~ (c'è|ci sarà) (il sole|vento|la nebbia) [oggi|domani]
+~ nevicherà [oggi|domani]
 [domani] pioverà [oggi|domani|stasera]
 quanti gradi ci sono [fuori|in casa]
 (quanti gradi ci sono|che temperatura c'è) in {stanza}
@@ -32,40 +63,112 @@ che temperatura c'è [fuori|in casa]
 (accendi|spegni) (la luce|le luci|tutte le luci)
 (accendi|spegni) (la luce|le luci) (in|del|della|dello|dell') {stanza}
 (accendi|spegni) tutto
+~ (accendi|spegni) (tutte le luci|le luci) [di casa|in casa]
+~ (accendi|spegni) {apparecchio}
+~ (accendi|spegni) la (lampada|lampadina) (in|del|della|dello|dell') {stanza}
+~ (accendi|spegni) la luce (della scrivania|del comodino|delle scale|di fuori|esterna)
+~ (accendi|spegni) la luce e la (tv|televisione)
+~ (metti|fai) la luce (bianca|calda|fredda|rossa|blu|verde|gialla|viola|arancione|soffusa)
+~ (alza|abbassa) la (luminosità|luce) [di {numero} per cento]
+~ (più|meno) luce
+~ fai (più|meno) luce
+~ ci sono luci accese
+~ (ho lasciato|abbiamo lasciato) (la luce accesa|le luci accese|qualche luce accesa)
 [metti] [la] luce al {numero} per cento
 (alza|abbassa) (la luce|le luci)
 (alza|abbassa|apri|chiudi) (la tapparella|le tapparelle|tutte le tapparelle|la tenda|le tende|la serranda|le serrande)
 (alza|abbassa|apri|chiudi) (la tapparella|le tapparelle|la tenda|le tende) (in|del|della|dello|dell') {stanza}
 (apri|chiudi) (il cancello|il garage|la porta)
+~ (apri|chiudi) (il portone|il cancelletto|il box|la finestra|le finestre|il lucernario)
+~ (alza|abbassa|apri|chiudi) (la tapparella|le tapparelle) (a metà|un po'|al {numero} per cento)
+~ ferma (la tapparella|le tapparelle|la tenda|le tende|la serranda)
+~ (su|giù) le tapparelle
 
 # --- Clima ed elettrodomestici ------------------------------------------------------------------------------------------
 (accendi|spegni) (il|la|lo|l') {acceso_spento}
 (accendi|spegni) (il|la|lo|l') {acceso_spento} (in|del|della|dello|dell') {stanza}
 (imposta|metti) [la temperatura|il condizionatore|il clima] a {numero} gradi
+~ (alza|abbassa|aumenta) la temperatura [di (un grado|due gradi|tre gradi|mezzo grado)]
+~ (alza|abbassa|aumenta) (il riscaldamento|il condizionatore|il clima|l'aria condizionata|il termostato)
+~ ho (freddo|caldo)
+~ (fa|c'è) (freddo|caldo|troppo caldo|troppo freddo) (qui|in casa)
+~ a quanto è (il termostato|il riscaldamento|il condizionatore|il clima|la temperatura)
+~ (il riscaldamento|il condizionatore|il clima|la caldaia|il forno|la tv|la televisione|la stufa) è (acceso|accesa|spento|spenta)
+~ (quanta|che) umidità c'è [in casa|fuori]
 (avvia|ferma|accendi|spegni) (la|l') {elettrodomestico}
 a che punto è (la|l') {elettrodomestico}
 quanto manca (alla|all') {elettrodomestico}
 (la|l') {elettrodomestico} (è finita|ha finito)
+~ fai partire (la|l') {elettrodomestico}
+~ (avvisami|dimmi) quando (finisce (la|l') {elettrodomestico}|(la|l') {elettrodomestico} (finisce|ha finito))
+~ (avvia|ferma|fai partire) (il robot|l'aspirapolvere|il robot aspirapolvere)
+~ (pulisci|aspira) (la casa|la cucina|il salotto|il soggiorno|il bagno|la camera|tutto)
+~ passa l'aspirapolvere [in {stanza}]
+~ manda il robot alla base
+~ metti {canale} [sulla tv|in tv]
+~ (alza|abbassa) (la tv|la televisione)
+~ (alza|abbassa) il volume (della tv|della televisione)
+~ (cambia canale|canale successivo|canale precedente)
+~ (cosa|che) c'è in tv [stasera|adesso]
+~ cosa danno (in tv|stasera in tv)
 quanto stiamo consumando
 quanta (energia|corrente) stiamo consumando
 quanto producono i pannelli
+~ quanto stanno producendo i pannelli
+~ quanto (abbiamo consumato|abbiamo prodotto) [oggi|ieri|questo mese|questa settimana]
+~ quanta (energia|corrente) abbiamo (consumato|prodotto) [oggi|ieri|questo mese]
+~ (cosa|chi) sta consumando [di più]
+~ quanto è carica la (batteria|macchina)
 (attiva|disattiva) l'allarme
 la porta è (chiusa|aperta)
 le finestre sono (chiuse|aperte)
+~ (inserisci|disinserisci) l'allarme
+~ l'allarme è (attivo|inserito|disinserito|spento)
+~ (il cancello|il garage|il portone) è (chiuso|aperto)
+~ (hai chiuso|ho chiuso) (il cancello|il garage|la porta|il portone|le finestre|il gas)
+~ ci sono (porte|finestre) aperte
+~ (è tutto|è) (spento|chiuso)
+~ (c'è qualcuno|chi c'è) (in casa|alla porta|al cancello|al citofono)
+~ chi ha suonato [alla porta]
+~ (fammi vedere|mostra|mostrami) (la telecamera|le telecamere|l'ingresso|il cancello|il giardino)
 
 # --- Timer, sveglie, promemoria -----------------------------------------------------------------------------------------
 [metti|imposta] un timer
 [metti|imposta] [un] timer [di|da] {numero} (minuti|secondi|ore)
 timer stop
 [metti|imposta] un timer di (un minuto|un'ora|mezz'ora)
+[metti|imposta|avvia] un timer di (un minuto e mezzo|un quarto d'ora|tre quarti d'ora|un'ora e mezza|un'ora e un quarto|due ore e mezza)
+~ [metti|imposta|fai partire] [un] timer per (la pasta|il riso|la pizza|il forno|la torta|le uova|le patate|il tè|il caffè|la lavatrice) [di {numero} minuti]
+~ (aggiungi|togli) {numero} minuti [al timer]
+(metti in pausa|riavvia|fai ripartire) il timer
+(annulla|cancella|ferma) il timer (della pasta|del riso|della pizza|del forno|della torta|delle uova)
+quanto manca (alla pasta|al riso|alla pizza|alla torta|alla sveglia)
+~ (quanti timer ci sono|quanti timer ho|ci sono timer)
+~ (avvisami|ricordamelo|chiamami) tra {numero} (minuti|ore)
+~ (avvisami|ricordamelo|chiamami|svegliami) tra (un'ora|mezz'ora|un quarto d'ora|cinque minuti|dieci minuti)
 quanto manca [al timer]
 (annulla|cancella|ferma) (il timer|tutti i timer|la sveglia|tutte le sveglie|il promemoria)
 (svegliami|metti la sveglia) (alle|domani alle) {numero}
 (svegliami|metti la sveglia) (alle|domani alle) {numero} e (mezza|un quarto|trenta|quindici)
+~ (svegliami|metti la sveglia|imposta la sveglia) (alle|domani alle|domani mattina alle) {ora}
+~ (svegliami|metti la sveglia|imposta la sveglia) [domani|domani mattina] alle {ora}:(05|10|15|20|25|30|35|40|45|50|55)
+~ (metti|imposta) una sveglia [per domani|per domani mattina]
+(spegni|togli|disattiva|posticipa|rimanda) la sveglia
+~ (a che ora|per che ora) è la sveglia
+~ ho (sveglie|timer|promemoria)
+~ altri (cinque|dieci) minuti
 che (sveglie|timer|promemoria) ho
 che impegni ho [oggi|domani]
 che notifiche ho
 leggi (le notifiche|i messaggi)
+~ (ricordami|promemoria) di {da_fare} [domani|stasera|domani mattina|tra un'ora|tra mezz'ora]
+~ ricordami di {da_fare} alle {ora}
+~ (crea|metti|aggiungi|imposta) un (promemoria|appuntamento|evento)
+~ (che|quali) appuntamenti ho [oggi|domani|questa settimana]
+~ (qual è|quando è) il prossimo (appuntamento|impegno)
+~ (cosa|che cosa) devo fare (oggi|domani)
+~ (ci sono|ho) (notifiche|messaggi|novità)
+~ cancella (le notifiche|tutte le notifiche|tutti i promemoria)
 
 # --- Musica e volume ----------------------------------------------------------------------------------------------------
 stop
@@ -91,11 +194,51 @@ chi canta [questa canzone]
 (alza|abbassa|aumenta) di {numero}
 cambia [musica|canzone]
 vai (avanti|indietro)
+(manda|metti) (avanti|indietro)
+torna indietro
+(vai|passa|andiamo) alla (prossima|successiva|precedente)
+[vai al|passa al|metti il] (prossimo brano|brano successivo|brano precedente|brano dopo)
+(passa alla|metti la|riproduci la|suona la|fammi sentire la) (prossima canzone|canzone successiva|canzone precedente|canzone dopo|canzone di prima|prossima)
+torna (alla canzone precedente|alla canzone di prima|a quella di prima)
+(rimetti|riproduci|metti) quella di prima
+(salta|cambia) (la canzone|questa canzone|il brano|questo brano|brano)
+salta [canzone]
+[metti|riproduci|suona|fammi sentire] un'altra canzone
+~ questa canzone [non] mi piace
+~ (ricomincia|ricomincia da capo|falla ripartire)
+(ripeti|rimetti) (la canzone|questa canzone)
+metti in pausa
+fai ripartire la musica
+(togli|interrompi|stoppa) la musica
+(alza|abbassa) la musica
+~ (metti|riproduci|fammi sentire|suona) {genere}
+~ (metti|riproduci|fammi sentire|suona|cantami) {suono}
+~ (metti|accendi|fammi sentire) {radio}
+~ (spegni|togli) la radio
+~ cambia (radio|stazione)
+~ (metti|riproduci) musica (simile|dello stesso genere|a caso)
+~ riproduzione casuale
+~ (come si chiama|di chi è) (questa canzone|questo brano)
+~ che (canzone|musica) (stai riproducendo|sta suonando|stiamo ascoltando)
+~ che (musica|brano) è [questo|questa]
+~ aggiungi ai preferiti
+~ metti la musica (in|nel|nella|nello) {stanza}
+~ metti la musica (in tutta la casa|ovunque|in tutte le stanze)
 [vai alla] (prossima canzone|canzone successiva|canzone precedente)
 [metti] [il] volume [a|al] {numero}
 [metti] [il] volume al {numero} per cento
 (più|meno) forte
 più piano
+un po' più (forte|piano)
+~ (metti|parla) più (forte|piano)
+~ (alza|abbassa) un po' [il volume]
+~ (alza|abbassa|aumenta) ancora
+volume (massimo|minimo|al massimo|al minimo|a metà)
+(a quanto è|quanto è) il volume
+~ abbassa la voce
+~ (troppo|è troppo) (alto|basso|forte)
+~ (togli|riattiva) (il volume|l'audio)
+~ muto
 
 # --- Altro --------------------------------------------------------------------------------------------------------------
 sì
@@ -107,8 +250,51 @@ buongiorno
 buonasera
 buonanotte
 esco di casa
+~ esco
+~ ciao
+~ buon (pomeriggio|natale|anno|compleanno)
+~ (sto uscendo|stiamo uscendo|usciamo)
+~ (vado|andiamo) a (letto|dormire|lavoro|lavorare)
+~ (sono tornato|sono tornata|siamo tornati|siamo a casa|sono arrivato|sono arrivata)
+~ è ora di (dormire|andare a dormire|cena|svegliarsi)
+~ (guardiamo|metti) un film
+~ (attiva|disattiva|metti) (la modalità|modalità) (notte|cinema|relax|cena|silenziosa|vacanza|festa)
+~ (attiva|avvia) la scena (notte|cinema|relax|cena|lettura|film|festa|mattina)
 sono a casa
 raccontami (una barzelletta|una storia)
+~ raccontami (una fiaba|una favola|una curiosità|qualcosa|un indovinello)
+~ (dimmi|dammi) (una barzelletta|una curiosità|un indovinello)
+~ fammi ridere
+~ (canta|cantami) (una canzone|qualcosa|tanti auguri)
+~ cantami la ninna nanna
+~ facciamo un gioco
 (dammi|leggimi) le notizie
+~ (dimmi|leggi|quali sono) le notizie [di oggi]
+~ (cosa|che cosa) è successo oggi
+~ (quando|a che ora) gioca (il milan|l'inter|la juve|la juventus|il napoli|la roma|la lazio|l'italia)
+~ (che partite ci sono|chi gioca) (oggi|stasera|domani)
+~ chi ha vinto [la partita|il festival]
+~ quanto traffico c'è
+~ c'è traffico
+~ quanto ci vuole per (arrivare|andare) (al lavoro|a casa|a scuola|in centro|in aeroporto)
 cosa c'è nella lista della spesa
+~ (aggiungi|metti) {spesa} (alla lista|alla lista della spesa|nella lista|nella lista della spesa)
+~ (togli|cancella|elimina) {spesa} dalla lista [della spesa]
+~ (leggi|leggimi|dimmi|apri) la lista [della spesa]
+~ (svuota|cancella) la lista [della spesa]
+~ (cosa|che cosa) (devo|dobbiamo) comprare
+~ cosa (mangiamo|cucino) (oggi|stasera)
 (lancia un dado|testa o croce)
+~ (dimmi|scegli) un numero (a caso|da uno a dieci|da uno a cento)
+~ (chiama|avvisa) tutti
+~ (annuncia|di' a tutti) che (è pronto|la cena è pronta|il pranzo è pronto|è pronta la cena|si mangia|usciamo)
+~ (dov'è|trova|fai squillare) il (mio telefono|telefono|cellulare|mio cellulare)
+~ (puoi ripetere|ripeti per favore|cosa hai detto|che hai detto|non ho capito)
+~ (come stai|come ti chiami|chi sei|quanti anni hai|ci sei|mi senti|cosa sai fare|cosa puoi fare)
+~ (aiuto|aiutami)
+~ (niente|lascia stare|lascia perdere|non importa|fa niente|come non detto)
+~ (zitta|silenzio|fai silenzio|stai zitta)
+~ (perfetto|certo|esatto|giusto|sbagliato|bravissima|brava|scusa)
+~ (la prima|la seconda|la terza|l'ultima|tutte e due|nessuna|il primo|il secondo|il terzo)
+~ quella (di prima|giusta|sbagliata)
+~ (ti voglio bene|sei simpatica|sei bellissima|sei fantastica|mi piaci|mi ami)

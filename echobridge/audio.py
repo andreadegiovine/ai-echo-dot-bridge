@@ -45,6 +45,8 @@ class AudioStream:
         self.changed = asyncio.Event()
         self.created = time.monotonic()
         self.voice_until = 0.0                    # quando finisce di suonare la voce mandata finora (il silenzio non conta)
+        self.first_voice = 0.0                    # quando è arrivato il primo pezzo di voce
+        self.whisper = None                       # Future: True se hai sussurrato. Si aspetta solo prima di parlare
         self.readers = 0
         self.on_abandoned = None                  # l'Echo ha smesso di ascoltare prima della fine
         _streams[self.id] = self
@@ -74,6 +76,7 @@ class AudioStream:
         if not raw:
             rate, width, ch = self.fmt
             self.voice_until = max(time.monotonic(), self.voice_until) + len(pcm) / (rate * width * ch)
+            self.first_voice = self.first_voice or time.monotonic()
         self.parts.append(pcm if raw else speech.attenuate(pcm, self.gain))
         self._notify()
 
@@ -87,8 +90,7 @@ class AudioStream:
             self._notify()
 
     async def read(self):
-        i = 0
-        self.readers += 1
+        i, self.readers = 0, self.readers + 1
         try:
             while True:
                 while i < len(self.parts):
@@ -99,7 +101,7 @@ class AudioStream:
                 ev = self.changed
                 await ev.wait()
         finally:
-            self.readers -= 1
+            self.readers, self.created = self.readers - 1, time.monotonic()
             if not self.done:
                 asyncio.get_running_loop().call_later(1, self._check_abandoned)     # l'Echo può anche riaprirlo
 
@@ -116,6 +118,8 @@ class AudioStream:
     async def feed_sentence(self, text):
         """Sintetizza una frase con Piper dentro questo flusso."""
         async for kind, value in speech.synthesize(text):
+            if self.whisper:
+                self.gain, self.whisper = speech.whisper_gain() if await self.whisper else 1.0, None
             if kind == "start":
                 self.start(*value)
             else:
@@ -281,7 +285,7 @@ class ProcStream:
         self.label, self.duration = label, duration
         self.source = None
         self.url, self.headers, self.seek, self.live = url, headers or {}, seek, live
-        self.created = time.monotonic()
+        self.created, self.readers = time.monotonic(), 0
         self.proc = None
         self.finished = False                     # la sorgente è finita (fine del brano), non interrotta
         self.error = ""
@@ -304,6 +308,14 @@ class ProcStream:
 
     async def read(self):
         self.close()
+        self.readers += 1
+        try:
+            async for data in self._read():
+                yield data
+        finally:
+            self.readers, self.created = self.readers - 1, time.monotonic()
+
+    async def _read(self):
         self.proc = proc = await asyncio.create_subprocess_exec(
             *self.command(), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         self.source = source = Source(proc, self.label, BITRATE)
@@ -336,6 +348,7 @@ def get(stream_id) -> "AudioStream | ProcStream | None":
 
 
 def _gc():
+    """Via quelli che nessuno ascolta da MAX_AGE_S: una canzone lunga o una radio in corso restano."""
     now = time.monotonic()
-    for k in [k for k, s in _streams.items() if now - s.created > MAX_AGE_S]:
+    for k in [k for k, s in _streams.items() if not s.readers and now - s.created > MAX_AGE_S]:
         _streams.pop(k, None)

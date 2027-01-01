@@ -10,8 +10,11 @@ from echobridge.stt_cohere import (COMMON, EOS, FAR, PHRASE, WORD, Bias, Model, 
                                     read_phrases, read_songs)
 
 TXT = os.path.join(ROOT, "frasi.txt")
-ALL, SONGS = read_phrases(TXT), read_songs(TXT)
+ALL, NEAR, SONGS = read_phrases(TXT), read_phrases(TXT, COMMON), read_songs(TXT)
 B = Bias(ALL, ["Alexa", "Reggio nell'Emilia", " Coldplay", ""])
+
+QUICK = ("vai avanti", "avanti", "indietro", "vai indietro", "pausa", "riprendi", "continua", "stop", "basta", "sì", "no", "ok", "va bene", "che ore sono", "che ora è", "timer di 10 minuti",
+         "metti un timer di 5 minuti", "più forte", "più piano", "volume a 5", "spegni la musica", "accendi la luce in cucina", "buonanotte", "quanti gradi ci sono in cucina", "prossima canzone")
 L = {"stanza": ["cucina", "bagno"]}
 
 
@@ -45,6 +48,9 @@ class Letters(Model):
         lp = np.full(max(EOS, 2000) + 1, -4.0)
         lp[ord(self.heard[n]) + 1000 if n < len(self.heard) else EOS] = 0
         return lp, n
+
+
+R = Recognizer(Letters(""), B)
 
 
 def closest(heard, *usual, score=0.0, far=FAR):
@@ -89,7 +95,9 @@ CHECKS = {
     "il titolo da solo": near("bella ciao.", "bello ciao.", -1)[0] == "bella ciao",
     "STT_CONFIDENCE=0: resta quello che ha scritto": near("abbassa di due.", "ma passa di due.", -5, below=0)[0::2] == ("ma passa di due.", ""),
     "canzoni di frasi.txt": "riproduci \0" in SONGS[1] and "\0" not in SONGS[1] and "ninna nanna" in SONGS[0],
-    "righe troppo grandi": 1000 < len(read_phrases(TXT, COMMON)) < 3000,
+    "righe troppo grandi": 1000 < len(NEAR) < 5000,
+    "con ~ davanti: vantaggio sì, proposta mai": B.known("buon natale") == (True, True) and "vai avanti" in NEAR and "torna indietro" in NEAR
+        and not {"buon natale", "~ buon natale", "metti una ninna nanna"} & set(NEAR) and not any("~" in p for p in ALL),
     "le frasi lontane costano poco": closest("vai avanti.", *(f"spegni la luce {i}" for i in range(40)))[1] < 40,
     "8 bit: solo MatMulNBits": int8(tiny()) == (tiny(LEVEL), 1),
     "8 bit: già indicato": int8(tiny(LEVEL)) == (tiny(LEVEL), 0),
@@ -110,6 +118,11 @@ CHECKS = {
     "numeri": B("Timer di 15 minuti", True) == PHRASE,
     "completa": B.known("Alexa, che ore sono?") == (True, True),
     "completa, ma può andare avanti": B.known("Che tempo fa?") == (True, False),
+    "finiscono un'altra parola, non vanno avanti": B.known("esco di casa") == B.known("no") == (True, True) and B.known("esco") == (True, False),
+    "una frase che dici spesso è completa": R.complete("Quanto è alto il Monte Bianco?", ["quanto è alto il monte bianco"]) and not R.complete("Quanto è alto il Monte Bianco?"),
+    "ma non se ne dici una più lunga": not R.complete("riproduci volare", ["riproduci volare", "riproduci volare di modugno"]) and R.complete("riproduci volare", ["riproduci volare", "riproduci volarezza"]),
+    "né se è in frasi.txt più lunga": not R.complete("accendi la luce", ["accendi la luce"]),
+    "comandi che non devono aspettare": [p for p in QUICK if not R.complete(p)] == [],
     "una lettera diversa": B.near("Alexa, imposto un timer di 5 minuti.") and B.near("Riproduci Ninna Manna") and not B.near("Che ore sono?"),
     "troppo diversa": not B.near("Quanti anni hai?") and not B.near("Sto.") and not B.near(""),
     "non è di casa": B.known("Che ho risolto?") == B.known("Alexa.") == (False, False),

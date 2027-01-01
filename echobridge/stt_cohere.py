@@ -31,6 +31,8 @@ from wyoming.event import Event
 from wyoming.info import AsrModel, AsrProgram, Attribution, Describe, Info
 from wyoming.server import AsyncEventHandler, AsyncServer
 
+from . import watchdog
+
 log = logging.getLogger("stt")
 URL = "https://huggingface.co/onnx-community/cohere-transcribe-2.0-ONNX/resolve/03597dd031704c6ca168d70cfe7026176dd952b5/"
 FILES = {                                                        # versione fissata, con controllo sha256
@@ -104,6 +106,18 @@ def key(text: str) -> str:
     return re.sub(r"[^a-z]", "", "".join(ch for ch in unicodedata.normalize("NFKD", t) if not unicodedata.combining(ch)))
 
 
+_key = functools.lru_cache(10000)(key)
+
+
+def starts(text: str) -> set[str]:
+    """Gli inizi di una frase, parola per parola: "che tempo fa" -> {"che", "chetempo"}."""
+    words, out, k = text.split(), set(), ""
+    for w in words[:-1]:
+        k += _key(w)
+        out.add(k)
+    return out
+
+
 def numbers(text: str) -> list[str]:
     """I numeri di una frase, in parole: "timer di 9 minuti" -> ["nove"]."""
     words = re.sub(r"\d{1,9}", lambda m: num2words(int(m.group()), lang="it"), text.lower())
@@ -158,9 +172,13 @@ def read_lines(path: str) -> tuple[dict[str, list[str]], list[str]]:
 
 
 def read_phrases(path: str, most=20000) -> list[str]:
-    """Tutte le frasi di frasi.txt; con most senza le righe che ne fanno di più."""
+    """Tutte le frasi di frasi.txt; con most solo quelle da cercare: senza le righe che ne fanno di più, e quelle con ~ davanti."""
     (lists, lines), out = read_lines(path), []
     for line in lines:
+        if line.startswith("~"):
+            if most < 20000:
+                continue
+            line = line[1:].lstrip()
         try:
             some = expand(line, lists)
             out += some if len(some) <= most else []
@@ -186,6 +204,7 @@ class Bias:
     def __init__(self, phrases, words):
         self.phrases = sorted({key(p) for p in phrases} - {""})
         self.all = set(self.phrases)
+        self.starts = set().union(*map(starts, phrases))
         self.words = sorted({k for k in map(key, words) if len(k) >= 4}, key=len, reverse=True)
 
     def near(self, text: str) -> bool:
@@ -199,10 +218,7 @@ class Bias:
     def known(self, text: str) -> tuple[bool, bool]:
         """(è una frase di frasi.txt, non ce n'è una che comincia così e va avanti)"""
         k = key(text)
-        i = bisect.bisect_left(self.phrases, k)
-        if not k or self.phrases[i:i + 1] != [k]:
-            return False, False
-        return True, not (i + 1 < len(self.phrases) and self.phrases[i + 1].startswith(k))
+        return k in self.all, k in self.all and k not in self.starts
 
     def __call__(self, text: str, final: bool) -> float:
         k = key(text)
@@ -513,7 +529,7 @@ class Recognizer:
             elif key(text2) not in NOTHING and key(text2) in house:       # il primo non ha sentito niente: il secondo può aver
                 text, sure, first, score, audio = text2, sure2, two[1], score2, two[2]     # sentito la TV, vale solo una frase di casa
             log.info("due microfoni: %r (%.2f) | %r (%.2f) -> %r (%.2f)", was[0].strip(), was[1], text2.strip(), sure2, text.strip(), sure)
-        complete, maybe = self.bias.known(text)[1], ""
+        maybe = ""
         if key(text) and (sure < below or below and sure < DOUBT and key(text) not in house):       # non solo "Alexa"
             near, gap = self.near(text, audio, usual, titles, max(first, score))
             # se non ha capito quasi niente ("fermentare") non si fa niente senza chiedere
@@ -522,14 +538,20 @@ class Recognizer:
                 text, sure = near, max(sure, below)
             else:
                 maybe = near
-        return text.strip(), sure, complete, maybe
+        return text.strip(), sure, self.complete(text, usual), maybe
+
+    def complete(self, text, usual=()):
+        """Una frase di frasi.txt, o che dici spesso, e nessuna comincia così e va avanti: il microfono si può chiudere prima."""
+        k = key(text)
+        return (k in self.bias.all or k in set(map(key, usual))) and k not in self.bias.starts and not any(k in starts(u) for u in usual)
 
     async def transcribe(self, pcm: bytes, usual=(), below=0.0, other=b"", titles=()) -> tuple[str, float, bool, str]:
         async with self.lock:
             job = ort.RunOptions()
             work = asyncio.get_running_loop().run_in_executor(None, self.run, pcm, job, usual, below, other, titles)
             try:
-                return await asyncio.shield(work)
+                with watchdog.working():
+                    return await asyncio.shield(work)
             except asyncio.CancelledError:                        # non serve più: il motore si libera subito per la prossima
                 job.terminate = True
                 await asyncio.gather(work, return_exceptions=True)
@@ -604,6 +626,7 @@ async def main():
         rec.tree(rec.common, wake)
     await rec.transcribe((np.random.default_rng(0).normal(size=32000) * 200).astype("<i2").tobytes())   # la prima frase vera parte subito
     log.info("Cohere Transcribe pronto su %s: %d frasi, %d nomi", a.uri, len(bias.phrases), len(bias.words))
+    watchdog.start()
     await AsyncServer.from_uri(a.uri).run(functools.partial(Handler, rec))
 
 

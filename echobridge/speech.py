@@ -32,7 +32,11 @@ PRE_ROLL, POST_ROLL = 4800 * WIDTH, 4000 * WIDTH                 # 0,3 s prima e
 EARLY = 4                                                        # blocchi di silenzio dopo cui si trascrive in anticipo: aspettarne di più non serve
 TEXT_WAIT_MS = 300                                               # quanto tenere aperto il microfono se il testo anticipato non è pronto
 SOFT = round(0.8 / FRAME_S)                                      # quanto può durare la voce più bassa a fine frase
-SENTENCE_END = re.compile(r"(.+?[.!?;:…])(\s+|$)|(.+?)\n+", re.S)
+SENTENCE_END = re.compile(r"[.!?;:…]+[\"'”»)]*(?=\s)|\n")
+CLAUSE_END = re.compile(r"[,;:](?=\s)")
+SHORT, LONG, CLAUSE = 12, 60, 30                                 # lettere: "Certo!" va con la frase dopo; se la prima è lunga si comincia alla
+                                                                 # virgola, se prima ce ne sono abbastanza
+STALL_S = 0.3                                                    # agente fermo dopo "Cerco sul web.": la frase è finita, non è un "19." di "19.5"
 END_OF_STREAM = object()
 MAX_LAG = 3 * RATE * WIDTH                                        # isolamento così indietro: il processore non ce la fa
 OWN_RANGE_DB = 20                                                # come VAD_RANGE_DB, per la voce isolata: gli altri non ci sono più
@@ -42,6 +46,7 @@ OVER, WHO = "finita", "chi parla"
 STT_TIMEOUT_S = 25                                               # hassmic abbandona dopo 30 s in "penso"
 TTS_TIMEOUT_S = 30                                               # senza ricevere niente per una frase
 CONNECT_S = 5
+RETRY_S = 5                                                      # per quanto si riprova se l'agente si sta riavviando
 AGENT_PHRASE = "Scusa, l'agente ha dato un errore."
 STT_PHRASE = "Scusa, il riconoscimento vocale non risponde."
 VOICE_PHRASE = "Scusa, ho un problema con la voce."
@@ -262,6 +267,7 @@ class Listener:
         self.asked, self.who = asked, None                       # who: di chi è l'ultima frase capita
         self.no_speech_s = c.NO_SPEECH_S if no_speech_s is None else no_speech_s
         self.voiced_s = 0.0                                      # quanto parlato c'era nell'ultimo result()
+        self.pause_s = 0.0                                       # quanto silenzio ha aspettato prima di chiudere la frase
         self.ended = False                                       # l'Echo ha chiuso il microfono
         self.vad = SileroVoiceActivityDetector()
         self.threshold = {0: 0.3, 1: 0.4, 3: 0.6}.get(c.VAD_MODE, 0.5)
@@ -304,7 +310,7 @@ class Listener:
                 ms += TEXT_WAIT_MS                                # va aspettato comunque: intanto puoi ancora andare avanti
             elif not task.cancelled() and not task.exception():
                 text = task.result()[0]
-                if getattr(text, "complete", False):
+                if getattr(text, "complete", False) and not unfinished(text):
                     ms = min(ms, c.SILENCE_DONE_MS)
                 elif unfinished(text):
                     ms = max(ms, c.SILENCE_MORE_MS)
@@ -373,7 +379,7 @@ class Listener:
             base = self.past
             if final:
                 self.past += ph.used
-                self.voiced_s = ph.voiced_s
+                self.voiced_s, self.pause_s = ph.voiced_s, ph.silence * FRAME_S
                 self.pending = bytes(audio[ph.used:])
                 self.own_pending = bytes(own[ph.used:]) if mine else b""
                 self.behind = len(audio) - given if mine else 0
@@ -785,10 +791,33 @@ def _agent_says(body):
 
 def _check_agent(r):
     if r.status_code >= 400:
-        raise AgentError(f"HTTP {r.status_code}: {_agent_says(r.text)}")
+        raise (_Starting if r.status_code == 503 else AgentError)(f"HTTP {r.status_code}: {_agent_says(r.text)}")
+
+
+class _Starting(AgentError):
+    """llama.cpp si sta avviando: HTTP 503 finché carica il modello."""
 
 
 async def _ask(headers, body):
+    """Le risposte dell'agente. Se non accetta la connessione o sta caricando il modello riprova per RETRY_S: capita quando si riavvia.
+    Solo in quei casi, in cui di sicuro non ha ancora cominciato a fare niente."""
+    until, wait = time.monotonic() + RETRY_S, 0.3
+    while True:
+        try:
+            async with contextlib.aclosing(_ask_once(headers, body)) as pieces:
+                async for piece in pieces:
+                    yield piece
+            return
+        except (httpx.ConnectError, _Starting) as e:
+            if time.monotonic() + wait > until:
+                raise
+            if wait == 0.3:
+                log.info("l'agente non è pronto (%s), riprovo per %d s", why(e), RETRY_S)
+        await asyncio.sleep(wait)
+        wait = min(wait * 2, 1)
+
+
+async def _ask_once(headers, body):
     async with httpx.AsyncClient(timeout=httpx.Timeout(c.LLM_TIMEOUT, connect=10)) as http:
         if not c.LLM_STREAM:
             r = await http.post(c.LLM_URL, headers=headers, json=body)
@@ -823,21 +852,63 @@ async def _ask(headers, body):
                     yield delta["content"]
 
 
+def _cut(buf, first):
+    """Dove finisce la prossima frase da dire, 0 se ancora non si sa. Un punto senza niente dopo può essere quello di "19.5", "21:30" o
+    "1.200": si aspetta la lettera che segue."""
+    at = next((m.end() for m in SENTENCE_END.finditer(buf) if len(buf[:m.end()].strip()) >= SHORT), 0)
+    if not at and first and len(buf) >= LONG:
+        at = next((m.end() for m in CLAUSE_END.finditer(buf) if m.end() >= CLAUSE), 0)
+    return at
+
+
+def _line(text):
+    """Un elenco su più righe: a voce una virgola al posto dell'a capo."""
+    return clean_for_speech(re.sub(r"(\w)[ \t]*\n\s*(?:[-*•][ \t]+)?(?=\w)", r"\1, ", re.sub(r"\A\s*[-*•][ \t]+", "", text)))
+
+
+async def _pump(pieces, queue):
+    try:
+        async with contextlib.aclosing(pieces):
+            async for piece in pieces:
+                queue.put_nowait(piece)
+        queue.put_nowait(None)
+    except Exception as e:                                        # noqa: BLE001 - la rilancia sentences, al suo posto
+        queue.put_nowait(e)
+
+
 async def sentences(pieces):
-    """Raggruppa lo stream dell'agente in frasi, così Piper parte prima che l'agente abbia finito."""
-    buf, in_think = "", False
-    async with contextlib.aclosing(pieces):
-        async for piece in pieces:
-            buf += piece
-            if "<think>" in buf:
-                in_think = True
-            if in_think:
-                if "</think>" not in buf:
-                    continue
-                buf, in_think = buf.split("</think>", 1)[1], False
-            while (m := SENTENCE_END.match(buf)) and len(m.group(0)) >= 12:
-                buf = buf[m.end():]
-                if s := clean_for_speech(m.group(1) or m.group(3)):
-                    yield s
-    if not in_think and (s := clean_for_speech(buf)):
-        yield s
+    """Raggruppa lo stream dell'agente in frasi, così la voce parte prima che l'agente abbia finito."""
+    buf, in_think, first, queue = "", False, True, asyncio.Queue()
+    pump = asyncio.get_running_loop().create_task(_pump(pieces, queue))
+    try:
+        while True:
+            whole = not in_think and "<think>" not in buf and re.search(r"[.!?;:…][\"'”»)]*\s*$", buf)
+            try:
+                piece = await asyncio.wait_for(queue.get(), STALL_S if whole else None)
+            except asyncio.TimeoutError:                          # l'agente è fermo, per esempio su un tool: la frase che c'è già si dice
+                at = len(buf)
+            else:
+                if isinstance(piece, Exception):
+                    if whole and (said := _line(buf)):            # quello che aveva già detto per intero
+                        yield said
+                    raise piece
+                if piece is None:
+                    break
+                buf += piece
+                in_think = in_think or "<think>" in buf
+                if in_think:
+                    if "</think>" not in buf:
+                        continue
+                    buf, in_think = buf.split("</think>", 1)[1], False
+                at = _cut(buf, first)
+            while at:
+                said, buf = _line(buf[:at]), buf[at:].lstrip()
+                if said:
+                    first = False
+                    yield said
+                at = _cut(buf, first)
+    finally:
+        pump.cancel()
+        await asyncio.gather(pump, return_exceptions=True)        # è così che l'agente viene fermato
+    if not in_think and (said := _line(buf)):
+        yield said

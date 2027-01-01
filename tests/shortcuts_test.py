@@ -44,19 +44,31 @@ def plain(d):
 
 
 NEXT, BACK = ("musica_controlla", {"azione": "successivo"}, True), ("musica_controlla", {"azione": "precedente"}, True)
-for text in ("avanti", "Prossima.", "vai avanti!", "prossima canzone", "canzone successiva", "vai alla prossima canzone", "salta", "salta questa canzone", "passa al prossimo brano", "avanti per favore"):
+for text in ("avanti", "Prossima.", "vai avanti!", "prossima canzone", "canzone successiva", "vai alla prossima canzone", "salta", "salta questa canzone", "passa al prossimo brano", "avanti per favore",
+             "Passa alla prossima.", "un'altra canzone", "Metti un'altra canzone.", "cambia canzone", "riproduci la prossima canzone", "manda avanti", "questa canzone non mi piace", "avanti di una canzone"):
     check(plain(sc.find(Echo(), text)), NEXT, text)
-for text in ("indietro", "Vai indietro.", "canzone precedente", "torna indietro", "torna alla canzone precedente"):
+for text in ("indietro", "Vai indietro.", "canzone precedente", "torna indietro", "torna alla canzone precedente", "metti la canzone di prima", "torna a quella di prima"):
     check(plain(sc.find(Echo(), text)), BACK, text)
-for text in ("vai avanti di 30 secondi", "avanti e alza il volume", "salta la cena", "stop", "", "accendi la luce", "che ore sono", "ninna nanna", "vai avanti con la storia"):
+for text in ("vai avanti di 30 secondi", "avanti e alza il volume", "salta la cena", "stop", "", "accendi la luce", "che ore sono", "ninna nanna", "vai avanti con la storia", "cambia stazione", "un'altra storia", "questa luce non mi piace"):
     check(plain(sc.find(Echo(), text)), None, text)
 check((sc.find(Echo("idle"), "avanti"), sc.find(Echo(live=True), "avanti"), plain(sc.find(Echo("paused"), "avanti"))), (None, None, NEXT), "avanti solo se c'è una coda")
 for text, want in {
     "Metti Ninna Nanna.": "ninna nanna", "riproduci ninna nanna": "ninna nanna", "Musica ninna nanna": "ninna nanna", "metti la canzone Volare": "volare", "fammi sentire Volare per favore": "volare",
     **dict.fromkeys(("metti ninna nanna e spegni la luce", "metti un'altra", "metti quella di prima", "metti la radio", "metti radio subasio", "metti solo ninna nanna", "metti un timer di 5 minuti",
-                     "metti il volume a 5", "musica", "metti", "non mettere Volare", "dopo metti Volare", "ripeti ninna nanna"), ""),
+                     "metti il volume a 5", "musica", "metti", "non mettere Volare", "dopo metti Volare", "ripeti ninna nanna", "metti la prossima canzone", "riproduci la prossima"), ""),
 }.items():
     check(sc.wanted(text), want, text)
+
+for state, song, text, want in (
+    ("playing", ("Volare", "Modugno"), "Vai avanti.", "Passa alla prossima canzone. (Sta suonando: Volare di Modugno. Se non c'è una coda, metti un brano simile.)"),
+    ("paused", ("Volare",), "indietro", "Torna alla canzone precedente. (Sta suonando: Volare.)"),
+    ("playing", ("Radio Uno", "", True), "avanti!", "avanti. (Sta suonando la radio: Radio Uno.)"),
+    ("idle", ("Volare",), "avanti", ""), ("playing", None, "avanti", ""), ("playing", ("Volare",), "vai avanti con la storia", ""), ("playing", ("Volare",), "che ore sono", ""),
+):
+    e = Echo(state)
+    if song: e.play(*song)
+    for c.TOOLS_MCP_URL in ("", c.TOOLS_MCP_URL):
+        check(sc.clear(e, text), want, f"{text!r} per l'agente ({state})")
 
 e = Echo()
 GO = ("musica_riproduci", {"richiesta": "Ninna Nanna Coro", "echo": "Cucina"}, False)
