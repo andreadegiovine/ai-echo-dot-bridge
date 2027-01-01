@@ -80,7 +80,26 @@ check(sc.songs().known("jazz"), None, "ogni volta un brano diverso: sempre l'age
 [ask(e, "metti deejay", "Deejay", live=True) for _ in range(3)]
 check(sc.songs().known("deejay"), None, "una radio non è una canzone")
 with mock.patch.object(c, "TOOLS_MCP_URL", ""):
-    check((sc.find(Echo(), "avanti"), ask(e, "metti nuova", "Nuova"), "nuova" in sc.songs().items), (None, None, False), "spento")
+    check((sc.find(Echo(), "avanti"), ask(e, "metti nuova", "Nuova"), "nuova" in sc.songs().items), (None, None, True), "senza TOOLS_MCP_URL fa tutto l'agente, ma i titoli li impara")
+
+# i titoli per il riconoscimento vocale: solo se è partito quello chiesto
+for (what, title, artist), want in {
+    ("volare", "Volare (Nel blu dipinto di blu)", "Domenico Modugno"): "volare", ("volare modugno", "Volare", "Modugno"): "volare modugno",
+    ("fred the palmer", "Una volta ancora", "Fred De Palma"): "Fred De Palma", ("trottorino amoroso", "Trottolino amoroso - Live", ""): "Trottolino amoroso",
+    ("musica allegra", "Happy", "Pharrell Williams"): "", ("l'intervallo", "Ninna Nanna", "Coro"): "", ("ok", "Ok computer", ""): "", ("volare", "", ""): "",
+}.items():
+    check(sc.name(what, title, artist), want, f"{what} -> {title}, {artist}")
+sc._songs = None; os.remove(sc.songs().path); sc._songs = None
+ask(e, "metti Volare", "Volare"), ask(e, "metti musica allegra", "Happy"), ask(e, "metti ninna nanna", "Ninna Nanna")
+ask(e, "metti la sigla", "Sigla", live=True)
+check(sorted(sc.songs().titles()), ["ninna nanna", "volare"], "basta una volta; non le richieste generiche né le radio")
+asked = [{"role": "user", "content": "Riproduci Anastasia."}, {"role": "assistant", "content": "Anastasia o principessa Anastasia?"}]
+before = e.music.session; e.play("Principessa Anastasia", "Coro"); sc.played(e, "Principessa Anastasia.", before, asked)
+check("principessa anastasia" in sc.songs().titles(), True, "anche la risposta a una domanda")
+before = e.music.session; e.play("Ciao", "Coro"); sc.played(e, "La seconda.", before, asked); sc.played(e, "Ciao.", before, [{"role": "user", "content": "Chi sei?"}])
+check(len(sc.songs().titles()), 3, "ma non \"la seconda\", né se non si parlava di canzoni")
+with mock.patch.object(c, "LEARN_PHRASES", False):
+    check(sc.songs().titles(), [], "LEARN_PHRASES=0: spento")
 
 
 def serve():

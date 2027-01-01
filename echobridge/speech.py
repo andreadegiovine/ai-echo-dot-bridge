@@ -21,7 +21,7 @@ from wyoming.client import AsyncClient
 from wyoming.error import Error
 from wyoming.tts import Synthesize, SynthesizeVoice
 
-from . import config as c, phrases
+from . import config as c, phrases, shortcuts
 from .planner import now_local
 
 log = logging.getLogger("echo-bridge")
@@ -596,8 +596,9 @@ async def _transcribe(uri: str, pcm: bytes) -> str:
 
 async def _transcribe_with(uri, pcm):
     async with AsyncClient.from_uri(uri) as stt:
-        usual = phrases.house().usual() if uri == c.STT_URI and c.FOLLOWUP and c.STT_CONFIDENCE > 0 else []
-        context, channels = {"usual": usual, "below": c.STT_CONFIDENCE} if usual else {}, CH
+        context, channels = {}, CH
+        if uri == c.STT_URI and c.FOLLOWUP and c.STT_CONFIDENCE > 0:
+            context = {"usual": phrases.house().usual(), "titles": shortcuts.songs().titles(), "below": c.STT_CONFIDENCE}
         other = getattr(pcm, "other", b"")
         if other and uri == c.STT_URI and c.STT_MODEL == "cohere":      # i due microfoni, uno per canale (stt_cohere.py)
             context["two"], channels = True, 2

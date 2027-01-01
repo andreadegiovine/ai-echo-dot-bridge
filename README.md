@@ -228,12 +228,19 @@ nano /etc/echo-bridge/echo-bridge.env
   Con `LLM_CHAT_HEADER=X-Conversation-Id` llama.cpp continuerebbe anche a connessione chiusa, quindi il bridge manda
   anche `DELETE /v1/stream`. Cosa deve fare un tool: [REQUESTS.md](REQUESTS.md#come-si-interrompe-un-tool).
 - **Unica eccezione, le domande di seguito:** se la risposta si chiude con una domanda (anche seguita da una o
-  due frasi brevi, oppure "Dimmi quale…") l'Echo riascolta senza "Alexa" per `FOLLOWUP_WAIT_S` secondi (10), e nella
-  richiesta successiva il bridge mette anche la domanda e la risposta di prima, altrimenti un "sì" non avrebbe senso.
+  due frasi brevi, oppure "Dimmi quale…") l'Echo riascolta senza "Alexa" per `FOLLOWUP_WAIT_S` secondi (10), e alla tua
+  risposta il bridge unisce la richiesta da cui è partita e la domanda, fino a quando il dialogo finisce. Arriva tutto in un messaggio solo,
+  perché molti server passano al modello solo l'ultimo:
+  ```
+  La mia richiesta: «Riproduci Anastasia.»
+  Mi hai chiesto: «Preferisci Anastasia o principessa Anastasia?»
+  La mia risposta: «Principessa Anastasia.»
+  ```
+  "Grazie." da solo non conta come risposta: è quello che il riconoscimento vocale scrive quando sente solo la stanza.
   Con `VOICE_ISOLATION=1` risponde solo la voce di chi ha chiesto, o una di casa che il bridge conosce già: così l'Echo non si mette a
   dialogare con la TV. "Stop" e le risposte sotto il secondo ("sì", "la seconda") passano sempre; se vuole rispondere qualcun altro basta
   "Alexa". Nel log: `non è la voce di chi ha chiesto`. Per far rispondere chiunque: `FOLLOWUP_VOICE=0`.
-  Per non mandare la domanda e la risposta di prima, per esempio se il server tiene già la conversazione: `FOLLOWUP_CONTEXT=0`. Per non riascoltare affatto: `FOLLOWUP=0`.
+  Per mandare solo la risposta, per esempio se il server tiene già la conversazione: `FOLLOWUP_CONTEXT=0`. Per non riascoltare affatto: `FOLLOWUP=0`.
 
 #### Risposte immediate, senza l'agente
 
@@ -702,6 +709,7 @@ frase davvero diversa resta com'è.
 - **Nomi** (luoghi, artisti, persone), in `/etc/echo-bridge/echo-bridge.env`: `STT_VOCABULARY="Verona, Coldplay, Zia Pina"`.
 - **Frasi e stanze**, in `/etc/echo-bridge/frasi.txt`: adatta gli elenchi in cima (`stanza = …`) e aggiungi le tue. Non è un
   elenco di comandi permessi: il resto viene capito lo stesso.
+- `install.sh` aggiorna `frasi.txt` solo se non l'hai modificato; se l'hai fatto te lo dice, e le novità sono in quello della repo.
 - Dopo una modifica: `systemctl restart wyoming-whisper`. Le correzioni si vedono con `journalctl -u wyoming-whisper | grep scelto`.
 
 | Frasi giuste, stessi audio | `cohere` | solo il modello | `large-v3` | `turbo` | `parakeet` |
@@ -812,15 +820,23 @@ stare" o ripetere la frase. Se non capisce nemmeno la seconda volta lascia perde
 con la TV accesa, si è fermato su circa metà di quelle capite male e su 2 di quelle giuste ogni 100. Nel log: `non sono sicuro di aver
 capito`. Se chiede troppo abbassa il valore, `0` per non chiedere mai; con `FOLLOWUP=0` non può chiedere.
 
-**Impara le frasi di casa.** Quando non è sicuro, il motore controlla se l'audio somiglia a una delle frasi che dite spesso, e in quel
-caso l'Echo propone quella: "Hai detto: riproduci ninna nanna?" invece di "riproducimi in anatema". La esegue solo se rispondi sì.
+**Impara le frasi e le canzoni di casa.** Quando non è del tutto sicuro, il motore confronta l'audio con le frasi che dite spesso, le
+canzoni e gli artisti che avete già chiesto e i comandi comuni di `frasi.txt`:
 
-- Una frase conta dalla **seconda volta** che viene capita bene, o confermata con un sì. Non impara le parole singole, le frasi oltre le
-  10 parole e le risposte alle domande dell'agente; dopo 60 giorni senza sentirla la dimentica. I numeri devono coincidere: "timer di 9
+- se una è vicinissima usa quella: "riproduci la canzone di Alessandro" → "riproduci la canzone di Anastasia";
+- se è abbastanza vicina la propone: "Hai detto: riproduci trottolino amoroso?" invece di "il dottorino amoroso". La esegue solo se
+  rispondi sì, e se rispondi no e ripeti non insiste.
+
+Cosa impara:
+
+- **Canzoni e artisti:** basta una volta, ma solo se il brano partito è davvero quello chiesto, così non impara gli errori. Restano in
+  `STATE_DIR/canzoni-imparate.json`. Per averli da subito aggiungili alla riga `musica = …` di `frasi.txt`.
+- **Frasi:** contano dalla **seconda volta** che vengono capite bene, o confermate con un sì. Non impara le parole singole, le frasi oltre
+  le 10 parole e le risposte alle domande dell'agente; dopo 60 giorni senza sentirla la dimentica. I numeri devono coincidere: "timer di 9
   minuti" non diventa quello solito da 5.
 - L'elenco è in `STATE_DIR/frasi-imparate.json`, leggibile solo dal bridge, e resta nel container. Per ricominciare: cancella il file e
   riavvia `echo-bridge`. Per spegnerlo: `LEARN_PHRASES=0`.
-- Nel log: `frase di casa imparata` e `somiglia a una frase di casa`.
+- Nel log: `frase di casa imparata` e `somiglia a una frase di casa`; in quello di `wyoming-whisper`: `è '…' invece di '…'`.
 
 #### Altri motori
 

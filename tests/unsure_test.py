@@ -23,6 +23,10 @@ CASES = [  # (cosa hai detto, sicurezza)…, cosa arriva all'agente oppure (cosa
     ([("Fermentare.", 0.4, "ferma il timer!"), ("No, vai avanti.", 0.9)], [(MAYBE.format("ferma il timer"), True), "vai avanti."]),
     ([("Timer di 9 minuti.", 0.75, "timer di 5 minuti."), ("Sì.", 0.9)], [(MAYBE.format("Timer di 9 minuti"), True), "Timer di 9 minuti."]),
     ([("Posso un timer di nove minuti?", 0.75, "imposta un timer di 9 minuti.")], [(MAYBE.format("imposta un timer di 9 minuti"), True)]),
+    # il motore era abbastanza sicuro, ma una canzone già chiesta è molto vicina: chiede, e non insiste
+    ([("Riproduci il dottorino amoroso.", 0.9, "riproduci trottolino amoroso"), ("Sì.", 0.9)], [(MAYBE.format("riproduci trottolino amoroso"), True), "riproduci trottolino amoroso"]),
+    ([("Riproduci il dottorino amoroso.", 0.9, "riproduci trottolino amoroso"), ("No, riproduci il dottorino amoroso.", 0.9, "riproduci trottolino amoroso")],
+     [(MAYBE.format("riproduci trottolino amoroso"), True), "riproduci il dottorino amoroso."]),
     ([("Stop.", 0.4)], ["Stop."]),
     ([("No.", 0.9)], ["No."]),                                    # risposta a una domanda dell'agente, non del bridge
 ]

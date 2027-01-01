@@ -31,6 +31,8 @@ from .planner import Planner
 log = logging.getLogger("echo-bridge")
 ALIVE_S = 5
 ANNOUNCE_WAIT_S = 20
+TALK = 3                                                          # quanti scambi di un dialogo riceve l'agente, oltre al primo
+MAYBE = "Non ho capito bene. Hai detto: {}?"
 
 
 def _jsonable(obj):
@@ -43,6 +45,23 @@ def _jsonable(obj):
     if isinstance(obj, dict):
         return {k: _jsonable(v) for k, v in obj.items()}
     return obj
+
+
+def _turn(request, reply):
+    return {"role": "user", "content": request}, {"role": "assistant", "content": reply}
+
+
+def _story(talk, text):
+    """Il messaggio per l'agente. In un dialogo ("Preferisci Anastasia o principessa Anastasia?" "La seconda.") con la prima richiesta e le
+    domande dentro, non come messaggi a parte: molti server passano al modello solo l'ultimo, e "la seconda" da sola non dice cosa fare."""
+    if not talk:
+        return text
+    lines = [(f"Mi hai chiesto: «{m['content']}»" if m["role"] == "assistant" else f"La mia risposta: «{m['content']}»") for m in talk[1:]]
+    return "\n".join([f"La mia richiesta: «{talk[0]['content']}»", *lines, f"La mia risposta: «{text}»"])
+
+
+def _bare(text):
+    return text.rstrip(" .!?,")
 
 
 def pick_wake_word(words, now, name, lang):
@@ -110,7 +129,6 @@ class EsphomeEcho:
         self.planner = Planner(self, hub.store)
         self.run_task = None
         self.listener = None
-        self.followup = None                        # (domanda, risposta, quando) se l'ultima risposta era una domanda
         self.reopens = False                        # dopo questa risposta l'Echo riascolta da solo
         self.last_active = 0.0
         self.keys = KeyStore()
@@ -426,7 +444,7 @@ class EsphomeEcho:
                 # "Alexa", e il comando arriva dopo una pausa.
                 if pcm is None or listener.ended or not (answer or listener.voiced_s < 1.2):
                     break
-                text, ask = await listener.hear(pcm)
+                text, ask = await self._heard(listener, pcm, answer)
                 left = deadline - time.monotonic()
                 if text and not answer and not thanks and speech.invented(text):
                     thanks = pcm, tonal, text, ask
@@ -443,7 +461,7 @@ class EsphomeEcho:
                 self._send(Ev.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized", "message": "nessun parlato"})
                 self._send(Ev.VOICE_ASSISTANT_RUN_END)
                 return
-            text_task = asyncio.get_running_loop().create_task(listener.hear(pcm)) if text is None else None
+            text_task = asyncio.get_running_loop().create_task(self._heard(listener, pcm, answer)) if text is None else None
             whispered, why = await self._whispered(tonal, seq_before)
             if text_task:
                 text, ask = await text_task
@@ -467,9 +485,14 @@ class EsphomeEcho:
                 return
             if whispered:
                 stream.gain = speech.whisper_gain()
-            mine = not answer or self.unsure is not None           # la risposta a una domanda dell'agente è per lui
+            talk = self._talk()
+            mine = talk is None                                    # la risposta a una domanda dell'agente è per lui
+            talk = talk if talk and c.FOLLOWUP_CONTEXT else []
             before = self.unsure and self.unsure[0]
             ask, question = self._sure(text, ask)
+            if before and not question and not speech.same_words(before, ask):
+                # alla "Hai detto …?" del bridge hai risposto altro, magari solo la parte sbagliata: "principessa Anastasia"
+                talk = [*talk, *_turn(before, MAYBE.format(_bare(before)))]
             # solo quello che ha capito bene o che hai confermato; non le risposte alle domande dell'agente
             if mine and not question and (ask == before or ask == str(text) and getattr(text, "sure", 1.0) >= c.STT_CONFIDENCE):
                 phrases.house().heard(ask)
@@ -482,12 +505,15 @@ class EsphomeEcho:
                 await self._say(fast, stream, False) if fast else self._end_silent(stream)
             elif c.TOOLS_MCP_URL and c.QUICK_REPLIES and mine:
                 before = self.music.session
-                await self._reply(ask, stream, shortcuts.find(self, ask) or actions.find(self, ask))
+                await self._reply(ask, stream, talk, shortcuts.find(self, ask) or actions.find(self, ask))
                 shortcuts.after(self, ask, before, self.alone)
                 actions.after(self, ask, self.alone)
                 self.used = None
             else:
-                await self._reply(ask, stream)
+                before = self.music.session if talk else None
+                await self._reply(ask, stream, talk)
+                if talk:
+                    shortcuts.played(self, ask, before, talk)
         except asyncio.CancelledError:
             if stream:
                 stream.finish()
@@ -518,7 +544,21 @@ class EsphomeEcho:
     used = None                                                   # i tool usati dall'agente per questa richiesta (vedi actions.py)
     just_did = None                                               # (frase, quando) dell'ultima azione di casa
     just_played = None                                            # (canzone, quando) se l'ha appena fatta partire senza l'agente
+    followup = None                                               # (messaggi fin qui, quando) se l'ultima risposta dell'agente era una domanda
     unsure = None                                                 # (testo, quando) se ha chiesto "Hai detto …?"
+
+    async def _heard(self, listener, pcm, answer):
+        """Cosa hai detto. Dopo una domanda, "Grazie." da solo è quello che il riconoscimento scrive quando sente solo la stanza: non è una
+        risposta, e non deve confermare niente."""
+        text, ask = await listener.hear(pcm)
+        if answer and speech.invented(text):
+            log.info("%s: %r dopo una domanda: non conta", self.name, text)
+            return "", ""
+        return text, ask
+
+    def _talk(self):
+        """I messaggi del dialogo aperto da una domanda dell'agente, None se non ce n'è uno."""
+        return self.followup[0] if self.followup and time.monotonic() - self.followup[1] < 90 else None
 
     def _sure(self, text, ask):
         """(messaggio per l'agente, None), oppure (_, (cosa dire, riascoltare)) se non è sicuro di aver capito: come Alexa,
@@ -535,21 +575,21 @@ class EsphomeEcho:
                 self.unsure = "", time.monotonic()
                 return ask, ("Ripeti pure.", True)
             ask = re.sub(r"^\W*no\b(?:\W+(?:ho detto|dicevo|intendevo|volevo dire)\b)?[\s,.:]+", "", ask, flags=re.I)
-        sure = getattr(text, "sure", 1.0)
-        if sure >= c.STT_CONFIDENCE or not c.FOLLOWUP or speech.is_stop(text) or before and speech.same_words(before, ask):
+        sure, maybe = getattr(text, "sure", 1.0), getattr(text, "maybe", "")      # maybe: la frase di casa o la canzone più vicina all'audio
+        if quick.numbers(text) and quick.numbers(text) != quick.numbers(maybe):      # "timer di 9 minuti" non è quello solito da 5
+            maybe = ""
+        # con una frase di casa così vicina chiede anche se il motore è sicuro ("dottorino amoroso"), ma non insiste
+        if sure >= c.STT_CONFIDENCE and (before is not None or not maybe) or not c.FOLLOWUP or speech.is_stop(text) or before and speech.same_words(before, ask):
             return ask, None
         if before is not None:
             log.info("%s: ancora non sicuro (%.2f): lascio stare", self.name, sure)
             return ask, ("Scusa, non ho capito.", False)
-        maybe = getattr(text, "maybe", "")                       # la frase che dici di solito più vicina a quello che ha sentito
-        if quick.numbers(text) and quick.numbers(text) != quick.numbers(maybe):      # "timer di 9 minuti" non è quello solito da 5
-            maybe = ""
         repeat = not maybe and (len(text.split()) < 2 or sure < c.STT_CONFIDENCE - 0.2)      # così incerto che ridirlo non serve
         if maybe:
             log.info("%s: somiglia a una frase di casa: %r", self.name, maybe)
         log.info("%s: non sono sicuro di aver capito (%.2f): chiedo %s", self.name, sure, "di ripetere" if repeat else "conferma")
         self.unsure = "" if repeat else maybe or ask, time.monotonic()
-        return ask, ("Scusa, non ho capito. Puoi ripetere?" if repeat else f"Non ho capito bene. Hai detto: {(maybe or text).rstrip(' .!?,')}?", True)
+        return ask, ("Scusa, non ho capito. Puoi ripetere?" if repeat else MAYBE.format(_bare(maybe or text)), True)
 
     async def _say(self, text, stream, listen):
         """Una frase del bridge al posto della risposta dell'agente."""
@@ -603,12 +643,10 @@ class EsphomeEcho:
             async for piece in pieces:
                 yield piece
 
-    async def _reply(self, text, stream, direct=None):
+    async def _reply(self, text, stream, talk=(), direct=None):
         self._send(Ev.VOICE_ASSISTANT_INTENT_START)
-        messages = [{"role": "user", "content": text}]
-        fu, self.followup = self.followup, None
-        if c.FOLLOWUP_CONTEXT and fu and time.monotonic() - fu[2] < 90:
-            messages = [{"role": "user", "content": fu[0]}, {"role": "assistant", "content": fu[1]}] + messages
+        self.followup = None
+        messages = [{"role": "user", "content": _story(talk, text)}]
         said, streaming, sorry = [], False, ""
 
         def go():                                                 # da qui l'Echo scarica e suona l'URL
@@ -661,7 +699,8 @@ class EsphomeEcho:
         reply = " ".join(said)
         ask_again = bool(c.FOLLOWUP and speech.expects_answer(reply))
         if ask_again:
-            self.followup = (text, reply, time.monotonic())
+            talk = [*talk, *_turn(text, reply)]                    # la prima richiesta resta: dice cosa volevi
+            self.followup = (talk[:2] + talk[2:][-2 * TALK:], time.monotonic())
         self._send(Ev.VOICE_ASSISTANT_INTENT_END, {"conversation_id": stream.id, "continue_conversation": "1" if ask_again else "0"})
         self.reopens = ask_again
         if self.alone and not reply and not sorry:                    # fatto, senza niente da dire

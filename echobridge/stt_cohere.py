@@ -8,8 +8,10 @@ vantaggio. Una frase che non c'entra è molto più lontana (-10 e oltre), quindi
 import argparse
 import asyncio
 import bisect
+import contextlib
 import functools
 import hashlib
+import heapq
 import logging
 import os
 import re
@@ -51,9 +53,18 @@ WORD = 3.0           # vantaggio di un nome di STT_VOCABULARY
 BEAM, PRUNE = 5, 5.0  # quante ipotesi insieme, e quanto possono stare sotto la migliore
 KNOWN = 0.05, 0.4    # quanto è più credibile di quello che dice il modello una frase di frasi.txt, di una parola e di più: "che ore
                      # sono" detto in fretta ha un punteggio basso perché ce ne sono altre simili, ma per caso non esce
-FAR, FAR_TOKEN = 10.0, -1.8      # una frase detta di solito: quanto può stare sotto la risposta del modello, e il minimo in media a token
+# una frase detta di solito o una canzone già chiesta, quanto può stare sotto la risposta del modello: così vicina è quella; fino a FAR si
+# chiede "Hai detto …?". Per un titolo dopo "riproduci" si arriva più lontano: sono nomi, e il modello scrive parole che conosce
+CLOSE, FAR, FAR_SONG = 4.5, 8.5, 13.0
+COMMON = 700         # le righe di frasi.txt con più frasi di così (timer, luci per stanza) non si cercano: basta il vantaggio
+FAR_TOKEN = -1.8     # e il minimo in media a token
+STEPS = 40           # dopo tanti passi del modello si lascia stare: non deve far aspettare
+AHEAD = 1.0          # il vantaggio a token di chi è più avanti
+DOUBT = 0.97         # si cerca solo sotto questa sicurezza
 SECOND = 0.93        # con due microfoni: sotto questa sicurezza, se non è una frase di casa, si ascolta anche il secondo
 NOTHING = {"", "grazie", "graziemille", "grazieatutti"}          # quello che scrive quando sente solo la stanza
+PLAY = re.compile(r"(?:(?:ri|re|ti |vi )?prod|metti|musica|suona|fammi sentire)")
+NUMBERS = {num2words(n, lang="it") for n in range(2, 1000)}
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
 WAKE = re.compile(r"^(?:alexa|alexia|alessa|alessia|alex|excellent)(?=[^a-z]|$)[^a-z0-9]*")
 
@@ -93,6 +104,12 @@ def key(text: str) -> str:
     return re.sub(r"[^a-z]", "", "".join(ch for ch in unicodedata.normalize("NFKD", t) if not unicodedata.combining(ch)))
 
 
+def numbers(text: str) -> list[str]:
+    """I numeri di una frase, in parole: "timer di 9 minuti" -> ["nove"]."""
+    words = re.sub(r"\d{1,9}", lambda m: num2words(int(m.group()), lang="it"), text.lower())
+    return [w for w in re.findall(r"\w+", words) if w in NUMBERS]
+
+
 def expand(line: str, lists: dict[str, list[str]]) -> list[str]:
     """Tutte le frasi di una riga di frasi.txt. (a|b) alternative, [a|b] facoltativo, {elenco}."""
     def seq(i, stop):                                             # fino a uno dei caratteri di stop
@@ -122,26 +139,45 @@ def expand(line: str, lists: dict[str, list[str]]) -> list[str]:
     return [" ".join(p.split()) for p in out]
 
 
-def read_phrases(path: str) -> list[str]:
+def read_lines(path: str) -> tuple[dict[str, list[str]], list[str]]:
+    """Gli elenchi e le righe di frasi.txt."""
     lists, out = {"numero": [num2words(n, lang="it") for n in range(1, 101)]}, []
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
     except OSError as e:
         log.warning("frasi non lette: %s", e)
-        return out
+        return lists, out
     for line in (ln.split("#")[0].strip() for ln in lines):
-        if not line:
-            continue
         name, eq, items = line.partition("=")
         if eq:
             lists[name.strip()] = [i.strip() for i in items.split("|") if i.strip()]
-            continue
+        elif line:
+            out.append(line)
+    return lists, out
+
+
+def read_phrases(path: str, most=20000) -> list[str]:
+    """Tutte le frasi di frasi.txt; con most senza le righe che ne fanno di più."""
+    (lists, lines), out = read_lines(path), []
+    for line in lines:
         try:
-            out += expand(line, lists)
+            some = expand(line, lists)
+            out += some if len(some) <= most else []
         except ValueError as e:                                   # una riga sbagliata non deve fermare tutto
             log.warning("riga ignorata: %s", e)
     return out
+
+
+def read_songs(path: str) -> tuple[list[str], list[str]]:
+    """(i titoli, come si chiede una canzone: le righe con {musica}, con \\0 al posto del titolo)."""
+    lists, lines = read_lines(path)
+    ways = []
+    for line in lines:
+        if "{musica}" in line:
+            with contextlib.suppress(ValueError):                 # lo dice già read_phrases
+                ways += expand(line, {**lists, "musica": ["\0"]})
+    return lists.get("musica", []), [w for w in ways if w != "\0"]
 
 
 class Bias:
@@ -314,24 +350,47 @@ class Model:
             lp, past = self.step(hidden, [t], past)
         return total + float(lp[EOS])
 
-    def closest(self, hidden, start, phrases, score):
-        """La frase dell'elenco più vicina all'audio, "" se sono tutte lontane. score: il punteggio della risposta del modello."""
-        steps, best = {(): start}, (score - FAR, "")              # le frasi che cominciano uguale si calcolano una volta sola
-        for phrase, forms in phrases:
-            for form in forms:
-                ids = self.tok.encode(form, add_special_tokens=False).ids
-                total = 0.0
-                for i, t in enumerate([*ids, EOS]):
-                    done = tuple(ids[:i])
-                    if done not in steps:
-                        steps[done] = self.step(hidden, [ids[i - 1]], steps[done[:-1]][1])
-                    total += float(steps[done][0][t])
-                    if total < best[0]:                           # può solo scendere
-                        break
-                else:
-                    if total >= FAR_TOKEN * (len(ids) + 1):
-                        best = total, phrase
-        return best[1]
+    def closest(self, hidden, start, trees, score):
+        """(la frase più vicina all'audio, di quanto sta sotto la risposta del modello), ("", 0) se sono tutte lontane. trees: [(frasi, vedi
+        tree(), quanto possono stare sotto)]; score: il punteggio della risposta. Segue per prime le strade meno improbabili, con un po' di
+        vantaggio a quelle più avanti: sono già costate."""
+        todo, n, best = [], 0, (float("inf"), "")
+
+        def more(cost, lp, past, node, words, far):
+            nonlocal n, best
+            for t, rest in node.items():
+                c = cost - float(lp[t])
+                if c > far - score or c >= best[0]:               # può solo salire
+                    continue
+                if t != EOS:
+                    n += 1
+                    heapq.heappush(todo, (c - AHEAD * words, n, c, past, t, rest, words + 1, far))
+                elif -c >= FAR_TOKEN * (words + 1):
+                    best = c, rest
+        for node, far in trees:
+            more(0.0, *start, node, 0, far)
+        for _ in range(STEPS):
+            while todo and todo[0][2] >= best[0]:
+                heapq.heappop(todo)
+            if not todo:
+                break
+            _, _, cost, past, t, rest, words, far = heapq.heappop(todo)
+            more(cost, *self.step(hidden, [t], past), rest, words, far)
+        return (best[1], score + best[0]) if best[1] else ("", 0.0)
+
+    def tree(self, phrases, wake):
+        """Le grafie delle frasi, token per token: quelle che cominciano uguale si calcolano una volta sola."""
+        root = {}
+        every = [(p, f) for p in phrases for f in forms(p, wake)]
+        for (phrase, _), ids in zip(every, self.encode([f for _, f in every])):
+            node = root
+            for t in ids:
+                node = node.setdefault(t, {})
+            node.setdefault(EOS, phrase)
+        return root
+
+    def encode(self, texts):
+        return [e.ids for e in self.tok.encode_batch(texts, add_special_tokens=False)]
 
     def search(self, hidden, start, limit, bias):
         """Le ipotesi migliori con il vantaggio di bias: [(totale, punteggio del modello, testo, token)]"""
@@ -367,8 +426,12 @@ def forms(phrase, wake):
 
 
 class Recognizer:
-    def __init__(self, model, bias):
+    def __init__(self, model, bias, common=(), songs=((), ())):
         self.model, self.bias = model, bias
+        self.titles, self.ways = songs                            # vedi read_songs
+        # le frasi di frasi.txt da cercare se non è sicuro; quelle corte no: a "no" o "va bene" somiglia qualsiasi rumore
+        self.common = tuple(p for p in common if " " in p and len(key(p)) >= 8 and p not in self.titles)
+        self.tree = functools.lru_cache(8)(model.tree)
         self.lock = asyncio.Lock()                                # una frase alla volta: usa già tutti i core
 
     def _hear(self, pcm, job):
@@ -412,10 +475,22 @@ class Recognizer:
         _, text, ids, a, b = best
         return text, self._sure((a + b) / 2, ids), a, ids
 
-    def run(self, pcm: bytes, job=None, usual=(), below=0.0, other=b"") -> tuple[str, float, bool, str]:
-        """(testo, sicurezza da 0 a 1, è una frase di frasi.txt già completa, "" o la frase di usual più vicina all'audio). L'ultima
-        si cerca solo se la sicurezza è sotto below. other: la stessa richiesta da un altro microfono, ascoltata solo se il primo
-        non basta (SECOND)."""
+    def near(self, text, audio, usual, titles, score):
+        """La frase che si dice di solito, o la canzone già chiesta, più vicina all'audio: (frase, di quanto sta sotto), ("", 0) se è
+        già quella o se non ce n'è."""
+        said = text.strip().lower()
+        wake, play = bool(WAKE.match(said)), bool(PLAY.match(WAKE.sub("", said)))
+        # il titolo da solo no dopo un verbo: "riproduci aggiungi un posto a tavola"
+        songs = tuple(w.replace("\0", t) for w in self.ways for t in sorted(titles)) + (() if play else (*self.titles, *sorted(titles)))
+        trees = [(self.tree(some, wake), FAR_SONG if play else FAR) for some in (songs, self.common, tuple(sorted(usual))) if some]
+        found, gap = self.model.closest(*audio, trees, score)
+        other = numbers(text) and numbers(found) != numbers(text)  # "timer di 9 minuti" non è quello solito da 5
+        return ("", 0.0) if key(found) == key(text) or other else (found, gap)
+
+    def run(self, pcm: bytes, job=None, usual=(), below=0.0, other=b"", titles=()) -> tuple[str, float, bool, str]:
+        """(testo, sicurezza da 0 a 1, è una frase di frasi.txt già completa, "" o la frase a cui somiglia). L'ultima è fra le frasi
+        usual e le canzoni titles, e si cerca solo con below, la sicurezza sotto cui si chiede conferma. other: la stessa richiesta da un
+        altro microfono, ascoltata solo se il primo non basta (SECOND)."""
         self.model.job = job
         one = self._hear(pcm, job)
         if one is None:
@@ -439,15 +514,20 @@ class Recognizer:
                 text, sure, first, score, audio = text2, sure2, two[1], score2, two[2]     # sentito la TV, vale solo una frase di casa
             log.info("due microfoni: %r (%.2f) | %r (%.2f) -> %r (%.2f)", was[0].strip(), was[1], text2.strip(), sure2, text.strip(), sure)
         complete, maybe = self.bias.known(text)[1], ""
-        if sure < below and key(text):                            # non solo "Alexa"
-            others = [(p, forms(p, bool(WAKE.match(text.strip().lower())))) for p in usual if key(p) != key(text)]
-            maybe = self.model.closest(*audio, others, max(first, score))
+        if key(text) and (sure < below or below and sure < DOUBT and key(text) not in house):       # non solo "Alexa"
+            near, gap = self.near(text, audio, usual, titles, max(first, score))
+            # se non ha capito quasi niente ("fermentare") non si fa niente senza chiedere
+            if near and gap <= CLOSE and sure >= below - 0.2 and numbers(near) == numbers(text):
+                log.info("è %r (%.1f) invece di %r (%.2f)", near, gap, text.strip(), sure)
+                text, sure = near, max(sure, below)
+            else:
+                maybe = near
         return text.strip(), sure, complete, maybe
 
-    async def transcribe(self, pcm: bytes, usual=(), below=0.0, other=b"") -> tuple[str, float, bool, str]:
+    async def transcribe(self, pcm: bytes, usual=(), below=0.0, other=b"", titles=()) -> tuple[str, float, bool, str]:
         async with self.lock:
             job = ort.RunOptions()
-            work = asyncio.get_running_loop().run_in_executor(None, self.run, pcm, job, usual, below, other)
+            work = asyncio.get_running_loop().run_in_executor(None, self.run, pcm, job, usual, below, other, titles)
             try:
                 return await asyncio.shield(work)
             except asyncio.CancelledError:                        # non serve più: il motore si libera subito per la prossima
@@ -459,7 +539,7 @@ class Recognizer:
 class Handler(AsyncEventHandler):
     def __init__(self, rec, *a, **k):
         super().__init__(*a, **k)
-        self.rec, self.pcm, self.work, self.usual, self.below = rec, bytearray(), None, [], 0.0
+        self.rec, self.pcm, self.work, self.usual, self.titles, self.below = rec, bytearray(), None, [], [], 0.0
         self.other, self.two = bytearray(), False                 # la stessa richiesta dal secondo microfono
         self.conv = AudioChunkConverter(rate=16000, width=2, channels=1)
 
@@ -474,7 +554,8 @@ class Handler(AsyncEventHandler):
             self.other.clear()
             if Transcribe.is_type(ev.type):                       # dal bridge: le frasi che dici di solito
                 ctx = Transcribe.from_event(ev).context or {}
-                self.usual, self.below = [str(p) for p in ctx.get("usual") or []], float(ctx.get("below") or 0)
+                self.usual, self.titles = ([str(p) for p in ctx.get(k) or []] for k in ("usual", "titles"))
+                self.below = float(ctx.get("below") or 0)
                 self.two = bool(ctx.get("two"))                   # un microfono per canale, non uno stereo da mescolare
         elif AudioChunk.is_type(ev.type):
             chunk = AudioChunk.from_event(ev)
@@ -491,7 +572,7 @@ class Handler(AsyncEventHandler):
     async def answer(self, pcm, other=b""):
         t = time.monotonic()
         try:
-            text, sure, complete, maybe = await self.rec.transcribe(pcm, self.usual, self.below, other)
+            text, sure, complete, maybe = await self.rec.transcribe(pcm, self.usual, self.below, other, self.titles)
             log.info("%.1f s di audio in %.2f s: %s (%.2f)%s", len(pcm) / 32000, time.monotonic() - t, text, sure, f", forse: {maybe}" if maybe else "")
             ev = Transcript(text=text, language="it").event()
             ev.data.update(confidence=round(sure, 3), complete=complete, maybe=maybe)      # in più rispetto a Wyoming: chi non li usa li ignora
@@ -518,7 +599,9 @@ async def main():
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     bias = Bias(read_phrases(a.phrases), ["Alexa", *os.environ.get("STT_VOCABULARY", "").split(",")])
-    rec = Recognizer(Model(ensure(a.data_dir), a.cpu_threads, a.language), bias)
+    rec = Recognizer(Model(ensure(a.data_dir), a.cpu_threads, a.language), bias, read_phrases(a.phrases, COMMON), read_songs(a.phrases))
+    for wake in (False, True):
+        rec.tree(rec.common, wake)
     await rec.transcribe((np.random.default_rng(0).normal(size=32000) * 200).astype("<i2").tobytes())   # la prima frase vera parte subito
     log.info("Cohere Transcribe pronto su %s: %d frasi, %d nomi", a.uri, len(bias.phrases), len(bias.words))
     await AsyncServer.from_uri(a.uri).run(functools.partial(Handler, rec))

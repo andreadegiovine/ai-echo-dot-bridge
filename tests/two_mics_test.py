@@ -39,8 +39,11 @@ class Fake(Recognizer):
     def score(self, mic, start, ids):
         return self.mics[mic].get("".join(ids), -40.0)
 
+    def tree(self, phrases, wake):
+        return {}
+
     def closest(self, *a):
-        return ""
+        return "", 0.0
 
 
 def pick(one, two, usual=()):

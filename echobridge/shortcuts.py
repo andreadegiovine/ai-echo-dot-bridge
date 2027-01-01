@@ -5,6 +5,7 @@ volta la cerca sempre l'agente: quando la stessa richiesta ha fatto partire lo s
 tool non risponde o dà errore, la richiesta va all'agente come sempre."""
 import asyncio
 import dataclasses
+import difflib
 import logging
 import os
 import re
@@ -21,6 +22,7 @@ log = logging.getLogger("bridge")
 CONNECT_S, CALL_S = 3, 60                                         # un server spento non deve far aspettare; cercare un brano può richiedere tempo
 SAME = 2                                                          # quante volte lo stesso brano prima di fare da soli
 KEEP_S, MOST = 60 * 86400, 200
+TITLES = 40                                                       # quanti titoli già chiesti mandare al riconoscimento vocale
 REGRET_S = 30                                                     # "no", "stop" o un'altra canzone entro questo tempo: non era quella
 
 SONG = r"(?:canzone|brano|traccia|pezzo)"
@@ -82,6 +84,17 @@ def wanted(text):
     return m["what"] if m and not MORE.search(m["what"]) else ""
 
 
+def name(what, title, artist):
+    """Il titolo o l'artista chiesto, se è quello partito: "fred the palmer" -> "Fred De Palma". "" se è partito altro: o non era un titolo
+    ("musica allegra"), o era capito male."""
+    k = phrases.key(what)
+    if len(k) >= 4 and (k in phrases.key(f"{title} {artist}") or k in phrases.key(f"{artist} {title}")):
+        return what
+    parts = [p.strip() for p in (artist, *re.split(r" [-–|] |[(\[]", title)) if 0 < len(p.split()) <= 6]
+    best = max(parts, key=lambda p: difflib.SequenceMatcher(None, k, phrases.key(p)).ratio(), default="")
+    return best if best and difflib.SequenceMatcher(None, k, phrases.key(best)).ratio() >= 0.75 else ""
+
+
 class Songs:
     """Titolo chiesto -> brano partito, in STATE_DIR/canzoni-imparate.json."""
 
@@ -92,12 +105,19 @@ class Songs:
     def started(self, what, title, artist):
         k, now, old = phrases.key(what), int(time.time()), self.items.get(phrases.key(what))
         same = old and (old["title"], old["artist"]) == (title, artist)
-        self.items[k] = {"title": title, "artist": artist, "times": old["times"] + 1 if same else 1, "last": now}
+        self.items[k] = {"said": name(what, title, artist), "title": title, "artist": artist, "times": old["times"] + 1 if same else 1, "last": now}
         if self.items[k]["times"] == SAME:
             log.info("canzone imparata: %r è \"%s\"", what, title)
         kept = sorted((x for x in self.items.items() if x[1]["last"] > now - KEEP_S), key=lambda x: x[1]["last"])
         self.items = dict(kept[-MOST:])
         phrases.save(self.path, self.items)
+
+    def titles(self):
+        """Le canzoni e gli artisti già chiesti, dai più recenti: se il riconoscimento vocale è incerto li confronta con l'audio."""
+        if not c.LEARN_PHRASES:
+            return []
+        kept = sorted((v for v in self.items.values() if v.get("said") and v["last"] > time.time() - KEEP_S), key=lambda v: -v["last"])
+        return list(dict.fromkeys(v["said"] for v in kept))[:TITLES]
 
     def known(self, what):
         v = self.items.get(phrases.key(what)) if what else None
@@ -137,7 +157,7 @@ def find(echo, text):
 
 def after(echo, text, before, shortcut):
     """Dopo una richiesta: impara che brano è partito. before: la sessione della musica di prima; shortcut: se ha fatto da solo."""
-    what, s = wanted(text) if c.TOOLS_MCP_URL else "", echo.music.session
+    what, s = wanted(text), echo.music.session
     if not what:
         return
     if s is None or s is before:                                  # non è partito niente, non su questo Echo
@@ -152,6 +172,14 @@ def after(echo, text, before, shortcut):
         return
     songs().started(what, s["title"], s.get("artist") or "")
     echo.just_played = (what, time.monotonic()) if shortcut else None
+
+
+def played(echo, text, before, talk):
+    """Dopo la risposta a una domanda ("Preferisci Anastasia o principessa Anastasia?" "Principessa Anastasia"): se è partita, è un titolo."""
+    what, s = quick.command(text) or "", echo.music.session
+    if s and s is not before and not s.get("live") and any(wanted(m["content"]) for m in talk if m["role"] == "user") \
+            and name(wanted(text) or what, s["title"], s.get("artist") or ""):
+        songs().started(wanted(text) or what, s["title"], s.get("artist") or "")
 
 
 def regret(echo, text, stop):

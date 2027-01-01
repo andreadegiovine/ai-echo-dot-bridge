@@ -15,6 +15,7 @@ NOISE = os.environ.get("FAKE_NOISE") == "1"                 # la seconda trascri
 HEARD = [0]
 RATE = int(os.environ.get("FAKE_RATE", 22050))               # frequenza della voce
 WRONG = os.environ.get("FAKE_WRONG", "")                     # chi non va: stt-hang, stt-die, tts-hang, tts-die, llm-400, llm-sse
+SAYS = [x for x in os.environ.get("FAKE_SAYS", "").split("|") if x]      # le risposte dell'agente, una per richiesta
 TOOL = float(os.environ.get("FAKE_TOOL", 0))                 # secondi di silenzio dopo "Cerco sul web.", come un tool lungo
 
 
@@ -33,6 +34,8 @@ class Stt(AsyncEventHandler):
             LOG.write(f"stt: transcribe lang={t.language}\n")
             if t.context and t.context.get("usual"):
                 LOG.write(f"stt: frasi di casa {t.context['usual']}\n")
+            if t.context and t.context.get("titles"):
+                LOG.write(f"stt: titoli {t.context['titles']}\n")
         elif AudioStop.is_type(ev.type):
             LOG.write(f"stt: {self.n} bytes ({self.n / 32000:.2f} s)\n")
             HEARD[0] += 1
@@ -109,6 +112,8 @@ async def llm(reader, writer):
         pieces += [" Posso anche ", "avvisarti."]
     if MODE == "followup" and CALLS[0] > 1:
         pieces = ["Va bene, ", "a dopo."]
+    if SAYS:
+        pieces = [SAYS[min(CALLS[0], len(SAYS)) - 1]]
     for piece in pieces:
         writer.write(f"data: {json.dumps({'choices': [{'delta': {'content': piece}}]})}\n\n".encode())
         await writer.drain(); await asyncio.sleep(0.05)

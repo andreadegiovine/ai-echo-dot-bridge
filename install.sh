@@ -58,7 +58,10 @@ rm -rf $APP/echobridge $APP/echo_bridge.py
 cp -r echobridge $APP/
 install -m 755 selftest.py $APP/
 [ -f /etc/echo-bridge/echo-bridge.env ] || install -m 640 echo-bridge.env /etc/echo-bridge/echo-bridge.env
-[ -f /etc/echo-bridge/frasi.txt ] || install -m 644 frasi.txt /etc/echo-bridge/frasi.txt
+F=/etc/echo-bridge/frasi.txt                                 # si aggiorna da solo, se è ancora una versione della repo e non l'hai modificato
+if [ ! -f $F ] || git log --format= --raw --no-abbrev -- frasi.txt 2>/dev/null | grep -q "$(git hash-object $F 2>/dev/null || echo no)"; then
+    install -m 644 frasi.txt $F
+elif ! cmp -s frasi.txt $F; then echo "    $F è modificato: lo lascio com'è. Le frasi nuove sono in $PWD/frasi.txt"; fi
 chown -R echobridge:echobridge $APP /var/lib/echo-bridge
 chgrp echobridge /etc/echo-bridge/echo-bridge.env
 

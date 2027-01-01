@@ -37,7 +37,7 @@ async def run(parts):
     async def transcribe(pcm):
         return next(texts)
 
-    async def reply(text, stream):
+    async def reply(text, stream, talk):
         got.append(text)
     e._reply = reply
     with mock.patch.object(speech, "transcribe", transcribe), \

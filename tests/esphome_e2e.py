@@ -2,7 +2,7 @@
 """Test end-to-end della modalità ESPHome: build/hassmic-host (Echo simulato, -P esphome) <-> echobridge <-> server
 finti (tests/fakes.py), più il server MCP del bridge. Uso: esphome_e2e.py <hassmic-host> <wav voce>
 La fase I usa il simulatore con lo schermo: <hassmic-host>-screen, compilato con make build/hassmic-host-screen."""
-import asyncio, glob, os, re, shutil, signal, subprocess, sys, tempfile, time, wave
+import asyncio, glob, json, os, re, shutil, signal, subprocess, sys, tempfile, time, wave
 
 import numpy as np
 
@@ -155,8 +155,9 @@ async def phase_a():
               "domanda di seguito senza \"Alexa\": seconda richiesta e risposta")
         check(read(s.bridge_log).count(": richiesta (") == 2, "la seconda richiesta l'ha aperta l'Echo da solo (un solo \"Alexa\")")
         llm = [l for l in read(s.fakes_log).splitlines() if l.startswith("llm:")]
-        check(len(llm) >= 2 and llm[0].count('"role"') == 1 and llm[1].count('"role"') == 3,
-              "domanda di seguito con il contesto della domanda prima (3 messaggi), la prima con uno solo")
+        check(len(llm) >= 2 and "La mia richiesta" not in llm[0] and "La mia richiesta: «che tempo fa domani?»" in llm[1] and "Ti serve altro?" in llm[1],
+              "domanda di seguito con dentro la richiesta e la domanda di prima, la prima senza")
+        check(all(l.count('"role"') == 1 for l in llm), "sempre un messaggio solo")
         check(all('"role": "system"' not in l for l in llm), "nessun system prompt")
         import datetime as dtm
         from zoneinfo import ZoneInfo
@@ -1219,6 +1220,36 @@ async def phase_s():
         shutil.rmtree(s.dir, ignore_errors=True)
 
 
+async def phase_v():
+    print("== V. un dialogo: la risposta a una domanda resta legata alla prima richiesta")
+    src = MuteSource(18590); s = Setup(17071, 18600, False); blog, flog = (lambda: read(s.bridge_log)), (lambda: read(s.fakes_log))
+    calls = lambda: [json.loads(l.split("messages=", 1)[1].rsplit(" stream=", 1)[0]) for l in flog().splitlines() if l.startswith("llm: messages=")]
+    said = lambda n: [x.split("«")[-1].rstrip("»") for x in calls()[n][-1]["content"].split("\n")] if len(calls()) > n else None
+    try:
+        s.start_fakes(slow=2, FAKE_HEARD="Alexa, riproduci Anastasia.~1|Grazie.~0.95|Quella del film.~1|Principessa Anastasia.~1|Alexa, riproduci l'anestesia.~0.75|Principessa Anastasia.~0.95",
+                      FAKE_SAYS="Preferisci Anastasia o principessa Anastasia?|Del film o della serie?|Va bene.|Ok.")
+        s.start_echo(); await asyncio.sleep(1.5); s.start_bridge(STT_EARLY="0")
+        check(await wait_for(lambda: "collegato a \"Echo Dot\"" in blog()), "collegato")
+        s.wake()
+        check(await wait_for(lambda: "'Grazie.' dopo una domanda: non conta" in blog(), 40), "un \"Grazie.\" inventato non è una risposta")
+        check(await wait_for(lambda: len(calls()) == 2, 40) and said(1) == ["riproduci Anastasia.", "Preferisci Anastasia o principessa Anastasia?", "Quella del film."],
+              f"la risposta arriva con la domanda: {said(1)}")
+        check(await wait_for(lambda: len(calls()) == 3, 40) and said(2)[0] == "riproduci Anastasia." and len(said(2)) == 5 and said(2)[-1] == "Principessa Anastasia.",
+              f"alla seconda domanda c'è ancora la prima richiesta: {said(2)}")
+        await asyncio.to_thread(http_json, s.http_port, "/api/music", {"url": src.url + "breve/song.webm", "title": "Principessa Anastasia", "artist": "Coro"})
+        check(await wait_for(lambda: "risposta: Va bene." in blog(), 20), "fine del dialogo"); await asyncio.sleep(4)
+        s.wake()
+        check(await wait_for(lambda: "stt: titoli ['principessa anastasia']" in flog(), 20), "il titolo partito aiuta il riconoscimento")
+        check(await wait_for(lambda: len(calls()) == 4, 40) and said(3) == ["riproduci l'anestesia.", "Non ho capito bene. Hai detto: riproduci l'anestesia?", "Principessa Anastasia."],
+              f"anche alla domanda del bridge si risponde con la sola parte giusta: {said(3)}")
+        check("Traceback" not in blog(), "nessun errore nel log")
+    finally:
+        s.close(); src.close()
+        if FAILED:
+            print("--- bridge ---\n" + blog()[-3500:] + "\n--- fakes ---\n" + flog()[-2500:])
+        shutil.rmtree(s.dir, ignore_errors=True)
+
+
 async def phase_t():
     print("== T. canzoni solite, avanti e indietro: il bridge chiama il tool, senza l'agente")
     import uvicorn
@@ -1488,6 +1519,7 @@ async def main():
     await phase_s()
     await phase_t()
     await phase_u()
+    await phase_v()
     print("TUTTI I TEST ESPHOME OK" if not FAILED else f"FALLITI: {len(FAILED)}")
     sys.exit(1 if FAILED else 0)
 
