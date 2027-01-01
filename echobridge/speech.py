@@ -238,6 +238,17 @@ class Phrase:
         return True
 
 
+class Take(bytes):
+    """Una richiesta, con la stessa sentita dall'altro microfono dell'Echo se c'è (Transcription input = Both)."""
+    other = b""
+
+    def __new__(cls, pcm, other=b""):
+        self = super().__new__(cls, pcm)
+        if len(other) == len(pcm):
+            self.other = other
+        return self
+
+
 class Listener:
     """Ascolta il microfono finché hai finito di parlare. feed() con i blocchi audio, end() se l'Echo dice che hai
     finito (fine richiesta sentita sull'Echo), poi await result() -> (pcm o None, quota di parlato con tono) e
@@ -264,8 +275,16 @@ class Listener:
         self.behind = 0                                          # quanto di pending non è ancora stato isolato
         self.heard = self.around = b""                           # audio del microfono: la frase, e con i suoi dintorni
         self.info = ""                                           # per il log
+        self.second, self.two = bytearray(), False               # l'altro microfono, lungo quanto tutto l'audio arrivato
+        self.past = 0                                            # quanto audio c'era prima di pending
 
-    def feed(self, data: bytes):
+    def feed(self, data: bytes, other: bytes = b""):
+        """other: lo stesso momento dall'altro microfono. Dove manca (il silenzio che l'Echo mette all'inizio) vale data."""
+        if len(other) == len(data) and data:
+            self.two = True
+        else:
+            other = data
+        self.second += other
         self.q.put_nowait(data)
 
     def end(self):
@@ -301,7 +320,10 @@ class Listener:
         """Come speech.hear(), ma se la trascrizione anticipata era di questo audio aspetta quella."""
         name = f"{now_local():%Y%m%d-%H%M%S-%f}.wav"
         if c.SAVE_AUDIO > 0:
-            save_audio(self.heard or pcm, name)                  # com'era, non isolata
+            heard = self.heard or pcm                            # com'era, non isolata
+            save_audio(heard, name)
+            if getattr(heard, "other", b""):
+                save_audio(heard.other, name[:-4] + OTHER)
         around, heard = self.around, self.heard                  # prima di un altro result()
         who, known = isolate.voiceprint(heard or pcm), self.track.on
         if self.info:
@@ -348,7 +370,9 @@ class Listener:
 
         def done(final=True):
             ph = mine or raw
+            base = self.past
             if final:
+                self.past += ph.used
                 self.voiced_s = ph.voiced_s
                 self.pending = bytes(audio[ph.used:])
                 self.own_pending = bytes(own[ph.used:]) if mine else b""
@@ -361,7 +385,7 @@ class Listener:
             a, b = max(0, ph.first - PRE_ROLL), ph.last + POST_ROLL
             if not final or self.early:                          # lo stesso audio della trascrizione anticipata: il testo è di quello
                 b = min(b, self.early[2] if final else ph.used)
-            pcm = bytes(audio[a:b])
+            pcm = Take(audio[a:b], bytes(self.second[base + a:base + b]) if self.two else b"")
             if final:
                 self.heard, self.around = pcm, bytes(audio[max(0, a - RATE * WIDTH):])
             if mine:
@@ -476,6 +500,9 @@ def clean_transcript(text: str) -> str:
     return re.sub(r"\s+", " ", text.replace("<unk>", " ")).strip()
 
 
+OTHER = "-asr.wav"                                               # la stessa richiesta dall'altro microfono
+
+
 def save_audio(pcm: bytes, name: str):
     """Per capire se sbaglia il riconoscimento o se il microfono sente male: le ultime SAVE_AUDIO richieste."""
     d = os.path.join(c.STATE_DIR, "audio")
@@ -486,8 +513,11 @@ def save_audio(pcm: bytes, name: str):
             w.setsampwidth(WIDTH)
             w.setframerate(RATE)
             w.writeframes(pcm)
-        for old in sorted(f for f in os.listdir(d) if f.endswith(".wav"))[:-c.SAVE_AUDIO]:
-            os.remove(os.path.join(d, old))
+        files = [f for f in os.listdir(d) if f.endswith(".wav")]
+        keep = sorted({f.removesuffix(OTHER).removesuffix(".wav") for f in files})[-c.SAVE_AUDIO:]
+        for old in files:
+            if old.removesuffix(OTHER).removesuffix(".wav") not in keep:
+                os.remove(os.path.join(d, old))
     except OSError as e:
         logging.getLogger("echo-bridge").warning("audio della richiesta non salvato: %s", e)
 
@@ -567,10 +597,15 @@ async def _transcribe(uri: str, pcm: bytes) -> str:
 async def _transcribe_with(uri, pcm):
     async with AsyncClient.from_uri(uri) as stt:
         usual = phrases.house().usual() if uri == c.STT_URI and c.FOLLOWUP and c.STT_CONFIDENCE > 0 else []
-        await stt.write_event(Transcribe(language=c.STT_LANG, context={"usual": usual, "below": c.STT_CONFIDENCE} if usual else None).event())
-        await stt.write_event(AudioStart(rate=RATE, width=WIDTH, channels=CH).event())
-        for i in range(0, len(pcm), 3200):
-            await stt.write_event(AudioChunk(rate=RATE, width=WIDTH, channels=CH, audio=pcm[i:i + 3200]).event())
+        context, channels = {"usual": usual, "below": c.STT_CONFIDENCE} if usual else {}, CH
+        other = getattr(pcm, "other", b"")
+        if other and uri == c.STT_URI and c.STT_MODEL == "cohere":      # i due microfoni, uno per canale (stt_cohere.py)
+            context["two"], channels = True, 2
+            pcm = np.stack([np.frombuffer(pcm, "<i2"), np.frombuffer(other, "<i2")], 1).tobytes()
+        await stt.write_event(Transcribe(language=c.STT_LANG, context=context or None).event())
+        await stt.write_event(AudioStart(rate=RATE, width=WIDTH, channels=channels).event())
+        for i in range(0, len(pcm), 3200 * channels):
+            await stt.write_event(AudioChunk(rate=RATE, width=WIDTH, channels=channels, audio=pcm[i:i + 3200 * channels]).event())
         await stt.write_event(AudioStop().event())
         while True:
             ev = await stt.read_event()

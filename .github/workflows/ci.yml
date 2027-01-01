@@ -97,4 +97,5 @@ jobs:
         run: |
           espeak-ng -v it -s 150 -w voce.wav "Alexa, accendi la luce del soggiorno e dimmi che tempo fa domani"
           ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/listener_test.py "$PWD/voce.wav"
+          ECHO_HOSTS=127.0.0.1 .venv/bin/python tests/two_mics_test.py "$PWD/voce.wav"
           .venv/bin/python tests/esphome_e2e.py "$PWD/hassmic-host" "$PWD/voce.wav"

@@ -382,9 +382,9 @@ class EsphomeEcho:
         elif self.listener:
             self.listener.end()                                   # fine richiesta sentita sull'Echo
 
-    async def _va_audio(self, data, *_):
+    async def _va_audio(self, data, other=None, *_):             # other: l'altro microfono, con Transcription input = Both sull'Echo
         if self.listener:
-            self.listener.feed(data)
+            self.listener.feed(data, other or b"")
 
     async def _va_announced(self, msg):
         pass                                                      # le risposte agli annunci arrivano con await

@@ -52,6 +52,8 @@ BEAM, PRUNE = 5, 5.0  # quante ipotesi insieme, e quanto possono stare sotto la 
 KNOWN = 0.05, 0.4    # quanto è più credibile di quello che dice il modello una frase di frasi.txt, di una parola e di più: "che ore
                      # sono" detto in fretta ha un punteggio basso perché ce ne sono altre simili, ma per caso non esce
 FAR, FAR_TOKEN = 10.0, -1.8      # una frase detta di solito: quanto può stare sotto la risposta del modello, e il minimo in media a token
+SECOND = 0.93        # con due microfoni: sotto questa sicurezza, se non è una frase di casa, si ascolta anche il secondo
+NOTHING = {"", "grazie", "graziemille", "grazieatutti"}          # quello che scrive quando sente solo la stanza
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
 WAKE = re.compile(r"^(?:alexa|alexia|alessa|alessia|alex|excellent)(?=[^a-z]|$)[^a-z0-9]*")
 
@@ -300,9 +302,17 @@ class Model:
             t = int(lp.argmax())
             score += float(lp[t])
             if t == EOS or len(ids) >= limit:
-                return self.tok.decode(ids), score, len(ids)
+                return self.tok.decode(ids), score, ids
             ids.append(t)
             lp, past = self.step(hidden, [t], past)
+
+    def score(self, hidden, start, ids):
+        """Il punteggio di una risposta già scritta, su questo audio."""
+        (lp, past), total = start, 0.0
+        for t in ids:
+            total += float(lp[t])
+            lp, past = self.step(hidden, [t], past)
+        return total + float(lp[EOS])
 
     def closest(self, hidden, start, phrases, score):
         """La frase dell'elenco più vicina all'audio, "" se sono tutte lontane. score: il punteggio della risposta del modello."""
@@ -324,7 +334,7 @@ class Model:
         return best[1]
 
     def search(self, hidden, start, limit, bias):
-        """Le ipotesi migliori con il vantaggio di bias: [(totale, punteggio del modello, testo)]"""
+        """Le ipotesi migliori con il vantaggio di bias: [(totale, punteggio del modello, testo, token)]"""
         live, done = [(0.0, [], *start)], []
         for _ in range(limit):
             cand = []
@@ -334,7 +344,7 @@ class Model:
                     s = score + float(lp[t])
                     if t == EOS:
                         text = self.tok.decode(ids)
-                        done.append((s + bias(text, True), s, text))
+                        done.append((s + bias(text, True), s, text, ids))
                     else:
                         cand.append((s + bias(self.tok.decode([*ids, int(t)]), False), s, ids, int(t), past))
             done.sort(reverse=True)
@@ -361,37 +371,83 @@ class Recognizer:
         self.model, self.bias = model, bias
         self.lock = asyncio.Lock()                                # una frase alla volta: usa già tutti i core
 
-    def run(self, pcm: bytes, job=None, usual=(), below=0.0) -> tuple[str, float, bool, str]:
-        """(testo, sicurezza da 0 a 1, è una frase di frasi.txt già completa, "" o la frase di usual più vicina all'audio). L'ultima
-        si cerca solo se la sicurezza è sotto below."""
-        self.model.job = job
+    def _hear(self, pcm, job):
+        """Un audio: (ipotesi [(totale, punteggio, testo, token)] con la scelta per prima, punteggio della risposta del modello,
+        (encoder, inizio)). None se non c'è niente da sentire."""
         x = np.frombuffer(pcm[:len(pcm) // 2 * 2], "<i2").astype(np.float32) / 32768
         loud = np.flatnonzero(x)                                  # via il silenzio digitale (hassmic comincia con 0,8 s): con la TV
                                                                   # accesa dimezzava le frasi capite
         x = x[loud[0]:loud[-1] + 1][:MAX_S * 16000] if len(loud) else x[:0]
         if len(x) < 4800:                                         # meno di 0,3 s
-            return "", 1.0, False, ""
+            return None
         hidden = self.model.enc.run(["last_hidden_state"], {"input_features": features(x)}, job)[0]
         start = self.model.step(hidden, self.model.prompt)
         limit = 12 + int(len(x) / 16000 * 8)
-        text, score, n = self.model.greedy(hidden, start, limit)
-        first = score
-        if text.strip() and (score <= SURE + SURE_TOKEN * n or self.bias.near(text)):
-            _, s, best = max(self.model.search(hidden, start, limit, self.bias), default=(0, score, text))
-            if key(best) != key(text):
-                log.info("scelto %r (%.1f) invece di %r (%.1f)", best.strip(), s, text.strip(), score)
-            text, score = best, s
-        known, complete = self.bias.known(text)
-        sure, maybe = min(1.0, float(np.exp(score / (n + 1))) + known * KNOWN[" " in WAKE.sub("", text.strip().lower())]), ""
+        text, score, ids = self.model.greedy(hidden, start, limit)
+        found = [(score + self.bias(text, True), score, text, ids)]
+        if text.strip() and (score <= SURE + SURE_TOKEN * len(ids) or self.bias.near(text)):
+            found = sorted(self.model.search(hidden, start, limit, self.bias), key=lambda x: x[:3], reverse=True)[:5] or found
+            if key(found[0][2]) != key(text):
+                log.info("scelto %r (%.1f) invece di %r (%.1f)", found[0][2].strip(), found[0][1], text.strip(), score)
+        return found, score, (hidden, start)
+
+    @staticmethod
+    def _sure(score, ids):
+        return min(1.0, float(np.exp(score / (len(ids) + 1))))
+
+    def _both(self, one, two):
+        """La stessa richiesta sentita da due microfoni: tra le ipotesi dell'uno e dell'altro quella che va meglio su tutti e due
+        gli audio. Torna (testo, sicurezza, punteggio sul primo, token)."""
+        said = {}
+        for found, _, _ in (one, two):
+            for _, _, text, ids in found:
+                if key(text) not in NOTHING:
+                    said.setdefault(key(text), (text, ids))
+        best = None
+        for text, ids in said.values():
+            a, b = (self.model.score(*audio, ids) for _, _, audio in (one, two))
+            total = a + b + self.bias(text, True)
+            if best is None or total > best[0]:
+                best = total, text, ids, a, b
+        _, text, ids, a, b = best
+        return text, self._sure((a + b) / 2, ids), a, ids
+
+    def run(self, pcm: bytes, job=None, usual=(), below=0.0, other=b"") -> tuple[str, float, bool, str]:
+        """(testo, sicurezza da 0 a 1, è una frase di frasi.txt già completa, "" o la frase di usual più vicina all'audio). L'ultima
+        si cerca solo se la sicurezza è sotto below. other: la stessa richiesta da un altro microfono, ascoltata solo se il primo
+        non basta (SECOND)."""
+        self.model.job = job
+        one = self._hear(pcm, job)
+        if one is None:
+            return "", 1.0, False, ""
+        found, first, audio = one
+        _, score, text, ids = found[0]
+
+        def bonus(text):
+            return self.bias.known(text)[0] * KNOWN[" " in WAKE.sub("", text.strip().lower())]
+        sure = min(1.0, self._sure(score, ids) + bonus(text))
+        house = self.bias.all.union(map(key, usual))
+        enough = sure >= (min(below or SECOND, SECOND) if key(text) in house else SECOND) and \
+            (key(text) not in NOTHING or not key(text) and text.strip())                   # anche solo "Alexa", se lo sente bene
+        if other and not enough and (two := self._hear(other, job)):
+            was, (_, score2, text2, ids2) = (text, sure), two[0][0]
+            sure2 = min(1.0, self._sure(score2, ids2) + bonus(text2))
+            if key(text) not in NOTHING and key(text2) not in NOTHING:
+                text, sure, score, ids = self._both(one, two)
+                sure = min(1.0, sure + bonus(text))
+            elif key(text2) not in NOTHING and key(text2) in house:       # il primo non ha sentito niente: il secondo può aver
+                text, sure, first, score, audio = text2, sure2, two[1], score2, two[2]     # sentito la TV, vale solo una frase di casa
+            log.info("due microfoni: %r (%.2f) | %r (%.2f) -> %r (%.2f)", was[0].strip(), was[1], text2.strip(), sure2, text.strip(), sure)
+        complete, maybe = self.bias.known(text)[1], ""
         if sure < below and key(text):                            # non solo "Alexa"
             others = [(p, forms(p, bool(WAKE.match(text.strip().lower())))) for p in usual if key(p) != key(text)]
-            maybe = self.model.closest(hidden, start, others, max(first, score))
+            maybe = self.model.closest(*audio, others, max(first, score))
         return text.strip(), sure, complete, maybe
 
-    async def transcribe(self, pcm: bytes, usual=(), below=0.0) -> tuple[str, float, bool, str]:
+    async def transcribe(self, pcm: bytes, usual=(), below=0.0, other=b"") -> tuple[str, float, bool, str]:
         async with self.lock:
             job = ort.RunOptions()
-            work = asyncio.get_running_loop().run_in_executor(None, self.run, pcm, job, usual, below)
+            work = asyncio.get_running_loop().run_in_executor(None, self.run, pcm, job, usual, below, other)
             try:
                 return await asyncio.shield(work)
             except asyncio.CancelledError:                        # non serve più: il motore si libera subito per la prossima
@@ -404,6 +460,7 @@ class Handler(AsyncEventHandler):
     def __init__(self, rec, *a, **k):
         super().__init__(*a, **k)
         self.rec, self.pcm, self.work, self.usual, self.below = rec, bytearray(), None, [], 0.0
+        self.other, self.two = bytearray(), False                 # la stessa richiesta dal secondo microfono
         self.conv = AudioChunkConverter(rate=16000, width=2, channels=1)
 
     async def handle_event(self, ev: Event) -> bool:
@@ -414,19 +471,27 @@ class Handler(AsyncEventHandler):
                                                         description="Cohere Transcribe", version=None, models=[m])]).event())
         elif Transcribe.is_type(ev.type) or AudioStart.is_type(ev.type):
             self.pcm.clear()
+            self.other.clear()
             if Transcribe.is_type(ev.type):                       # dal bridge: le frasi che dici di solito
                 ctx = Transcribe.from_event(ev).context or {}
                 self.usual, self.below = [str(p) for p in ctx.get("usual") or []], float(ctx.get("below") or 0)
+                self.two = bool(ctx.get("two"))                   # un microfono per canale, non uno stereo da mescolare
         elif AudioChunk.is_type(ev.type):
-            self.pcm += self.conv.convert(AudioChunk.from_event(ev)).audio
+            chunk = AudioChunk.from_event(ev)
+            if self.two and chunk.channels == 2:
+                x = np.frombuffer(chunk.audio, "<i2").reshape(-1, 2)
+                self.pcm += x[:, 0].tobytes()
+                self.other += x[:, 1].tobytes()
+            else:
+                self.pcm += self.conv.convert(chunk).audio
         elif AudioStop.is_type(ev.type):
-            self.work = asyncio.get_running_loop().create_task(self.answer(bytes(self.pcm)))
+            self.work = asyncio.get_running_loop().create_task(self.answer(bytes(self.pcm), bytes(self.other)))
         return True
 
-    async def answer(self, pcm):
+    async def answer(self, pcm, other=b""):
         t = time.monotonic()
         try:
-            text, sure, complete, maybe = await self.rec.transcribe(pcm, self.usual, self.below)
+            text, sure, complete, maybe = await self.rec.transcribe(pcm, self.usual, self.below, other)
             log.info("%.1f s di audio in %.2f s: %s (%.2f)%s", len(pcm) / 32000, time.monotonic() - t, text, sure, f", forse: {maybe}" if maybe else "")
             ev = Transcript(text=text, language="it").event()
             ev.data.update(confidence=round(sure, 3), complete=complete, maybe=maybe)      # in più rispetto a Wyoming: chi non li usa li ignora

@@ -31,7 +31,7 @@ class Stt(AsyncEventHandler):
         elif Transcribe.is_type(ev.type):
             t = Transcribe.from_event(ev)
             LOG.write(f"stt: transcribe lang={t.language}\n")
-            if t.context:
+            if t.context and t.context.get("usual"):
                 LOG.write(f"stt: frasi di casa {t.context['usual']}\n")
         elif AudioStop.is_type(ev.type):
             LOG.write(f"stt: {self.n} bytes ({self.n / 32000:.2f} s)\n")

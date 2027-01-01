@@ -200,7 +200,7 @@ class Isolator:
         except OSError:
             last = ""
         try:
-            files = sorted(f for f in os.listdir(audio_dir) if f.endswith(".wav") and f > last)
+            files = sorted(f for f in os.listdir(audio_dir) if f.endswith(".wav") and not f.endswith("-asr.wav") and f > last)
         except OSError:
             return
         taken = 0

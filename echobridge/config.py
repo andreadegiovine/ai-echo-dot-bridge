@@ -45,7 +45,8 @@ STT_URI = env("STT_URI", "tcp://127.0.0.1:10300")
 STT2_URI = env("STT2_URI", "")                       # secondo riconoscimento: se i testi sono diversi vanno tutti e due all'agente
 STT2_WAIT_S = env("STT2_WAIT_S", 2.0, float)         # quanto aspettarlo quando il primo ha già finito
 # trascrive già alla prima pausa, mentre aspetta SILENCE_MS: solo con un motore che si può interrompere se riprendi a parlare
-STT_EARLY = flag("STT_EARLY", env("STT_MODEL", "") == "cohere" and not STT2_URI)
+STT_MODEL = env("STT_MODEL", "")
+STT_EARLY = flag("STT_EARLY", STT_MODEL == "cohere" and not STT2_URI)
 STT_CONFIDENCE = env("STT_CONFIDENCE", 0.82, float)    # sotto questa sicurezza (0-1, solo STT=cohere) chiede conferma; 0: mai
 STT_LANG = env("STT_LANG", "it")
 TOOLS_MCP_URL = env("TOOLS_MCP_URL", "")             # server MCP dell'agente: "avanti", "indietro" e le canzoni solite senza passare da lui

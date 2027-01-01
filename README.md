@@ -758,6 +758,32 @@ e la riga "vere" è di una persona sola. Il guadagno è con chi parla; con la mu
 Usa [VoxLock](https://huggingface.co/arbazsiddiqui/voxlock) per isolare e
 [CAM++](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) per riconoscere chi parla, entrambi Apache 2.0.
 
+#### I due microfoni dell'Echo (sperimentale)
+
+Il software Amazon ricava due segnali dagli stessi microfoni: **ASR**, puntato su chi parla e senza riduzione del rumore, e **Voice**,
+quello delle telefonate, più pulito ma puntato su nessuno. Serve la versione di hassmic che li fa scegliere (per ora il ramo
+[`hybrid-microphone`](https://github.com/andreadegiovine/echo-dot-assist/tree/hybrid-microphone)) e un Echo Show. Nella pagina dell'Echo,
+**Voice › Microphone › Transcription input**:
+
+| Valore | "Alexa" | Richiesta |
+|---|---|---|
+| **ASR** (di serie) | ASR | ASR |
+| **Voice** | Voice | Voice |
+| **Hybrid** | ASR | Voice |
+| **Both** | ASR | tutti e due: serve `STT=cohere`, con gli altri motori vale solo Voice |
+
+**Voice: Automatic gain** e **Voice: Noise reduction** tolgono da Voice il volume automatico e la riduzione del rumore di Amazon.
+
+Con **Both** il bridge trascrive prima Voice. Se è sicuro finisce lì; se no ascolta anche ASR, raccoglie le frasi possibili
+dell'uno e dell'altro e tiene quella che va meglio su tutti e due. Se il dubbio resta chiede "Hai detto …?". Un microfono che non ha sentito
+niente non conta, e quando non ha sentito niente Voice vale solo una frase di casa, perché ASR può aver sentito la TV.
+
+- Il secondo ascolto costa circa 0,7 s, solo quando serve. Nel log: `journalctl -u wyoming-whisper | grep "due microfoni"`.
+- Con `SAVE_AUDIO` ogni richiesta diventa due file: `….wav` è Voice, `…-asr.wav` è ASR.
+- Quando segue la voce di una persona riconosciuta (qui sopra) usa solo Voice.
+
+Non c'è ancora una misura su un Echo: provalo con le tue richieste, con e senza.
+
 #### Quando finisci di parlare
 
 La fine della frase è riconosciuta da una rete neurale (Silero): il ronzio della stanza non allunga la richiesta, e
