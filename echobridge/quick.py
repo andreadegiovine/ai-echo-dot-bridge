@@ -81,10 +81,12 @@ def spell(secs):
 
 # ---------------------------------------------------------------- ora e data
 
-ASK = r"(?:(?:mi )?(?:sai|sapresti)(?: dire| dirmi)? |(?:mi )?(?:dici|dire|dirmi|dimmi) )?"
+ASK = r"(?:(?:e|ma|quindi) )?(?:(?:mi )?(?:sai|sapresti)(?: dire| dirmi)? |(?:mi )?(?:dici|dire|dirmi|dimmi) )?"
 TIME = re.compile(ASK + r"(?:che or[ae] (?:e|sono|si e fatta|abbiamo)|l' ora(?: esatta)?|(?:l' )?orario)")
-DATE = re.compile(ASK + r"(?:(?:che|quale) (?:giorno|data)(?: della settimana)? (?:e|sara|era)(?: (oggi|domani|dopodomani|ieri))?"
-                        r"|(?:oggi )?quanti ne abbiamo(?: oggi)?|oggi che (?:giorno|data) e|(?:la )?data(?: di oggi)?)")
+DAY = r"(?:oggi|domani|dopodomani|ieri)"
+DATE = re.compile(ASK + rf"(?:(?:{DAY} )?(?:in )?(?:che|quale|qual) (?:giorno|data)(?: della settimana)? (?:e|sara|era|siamo|abbiamo)(?: {DAY})?"
+                        r"|(?:oggi )?quanti ne abbiamo(?: oggi)?|(?:qual e )?(?:(?:la )?data(?: di oggi)?|(?:il )?giorno di oggi))")
+MONTH = re.compile(ASK + r"(?:in )?che mese (?:siamo|e)")
 YEAR = re.compile(ASK + r"(?:in )?che anno (?:siamo|e)")
 
 
@@ -104,7 +106,9 @@ def clock(s, now=None):
     if TIME.fullmatch(s):
         return say_time(now)
     if m := DATE.fullmatch(s):
-        return say_date(now, m[1])
+        return say_date(now, next(iter(re.findall(rf"\b{DAY}\b", m[0])), None))
+    if MONTH.fullmatch(s):
+        return f"Siamo a {MONTHS[now.month - 1]}."
     if YEAR.fullmatch(s):
         return f"Siamo nel {now.year}."
     return None

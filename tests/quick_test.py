@@ -33,6 +33,8 @@ for text, want in {
     "Che ore sono?": "Sono le 15:07.", "che ora è": "Sono le 15:07.", "Mi dici l'ora per favore?": "Sono le 15:07.",
     "Scusa, sai dirmi che ore sono?": "Sono le 15:07.", "Che giorno è oggi?": "Oggi è giovedì 31 dicembre.", "che giorno è": "Oggi è giovedì 31 dicembre.",
     "Che giorno è domani?": "Domani è venerdì 1 gennaio.", "che giorno era ieri": "Ieri era mercoledì 30 dicembre.",
+    **dict.fromkeys(("Che giorno siamo oggi?", "In che giorno siamo?", "Che data abbiamo oggi?", "Qual è la data di oggi?", "Oggi che giorno abbiamo?", "E che giorno è oggi?", "Giorno di oggi"), "Oggi è giovedì 31 dicembre."),
+    "Domani che giorno è?": "Domani è venerdì 1 gennaio.", "Che mese è?": "Siamo a dicembre.", "che giorno è oggi a Tokyo": None, "che giorno abbiamo la visita": None, "che giorno è la partita": None, "Giorno!": None,
     "Orario": "Sono le 15:07.", "Data.": "Oggi è giovedì 31 dicembre.", "Quanti ne abbiamo oggi?": "Oggi è giovedì 31 dicembre.", "In che anno siamo?": "Siamo nel 2026.",
     "Che ore sono a Tokyo?": None, "che giorno è Natale?": None, "a che ora tramonta il sole": None, "che ore sono e che tempo fa": None,
 }.items():
